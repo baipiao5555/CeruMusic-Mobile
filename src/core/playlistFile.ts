@@ -1,5 +1,6 @@
 import type { Track } from './track'
 import type { PlaylistImportDraft } from './library'
+import CryptoJS from 'crypto-js'
 
 export const PLAYLIST_FILE_LIMITS = {
   inputBytes: 8 * 1024 * 1024,
@@ -9,6 +10,8 @@ export const PLAYLIST_FILE_LIMITS = {
   depth: 32,
   nodes: 600000
 } as const
+
+const CERU_PLAYLIST_KEY = 'CeruMusic-PlaylistSecretKey'
 
 export interface FilePlaylistProvider {
   providerId: string
@@ -152,18 +155,27 @@ function qualityInfo(raw: Record<string, any>): { types: any[]; _types: Record<s
   return { types: Object.entries(details).map(([type, value]) => ({ type, ...value })), _types: details }
 }
 
-function normalizeTrack(value: unknown, v2: boolean, providers: FilePlaylistProvider[]): Track | null {
-  const raw = object(value), source = text(raw.source, 32), name = text(raw.name)
+function normalizeTrack(
+  value: unknown,
+  v2: boolean,
+  providers: FilePlaylistProvider[],
+  preferredFormat = 'lx'
+): Track | null {
+  const raw = object(value), nativeRef = object(raw.pluginResource)
+  const source = text(raw.source, 32) || text(nativeRef.providerId, 64)
+  const name = text(raw.name)
   if (!source || !name) return null
   const meta = v2 ? object(raw.meta) : raw
   // LX v2 internal raw.id is NOT a provider song ID. See LX toOldMusicInfo.
   const songmidValue = scalarId(v2 ? meta.songId : raw.songmid)
-  const songmid = identifier(songmidValue)
+  const songmid = identifier(nativeRef.id) || identifier(songmidValue)
   const hash = identifier(meta.hash)
   const platformId = source === 'kg' ? hash : songmid
-  const knownSource = ['kw', 'kg', 'tx', 'wy', 'mg'].includes(source)
   const local = source === 'local'
-  const provider = knownSource && platformId ? providers.find(item => item.format === 'lx' && item.providerId === source) : undefined
+  const provider = platformId
+    ? providers.find(item => item.providerId === source && item.format === preferredFormat)
+      || (preferredFormat === 'lx' ? undefined : providers.find(item => item.providerId === source))
+    : undefined
   const pending = local ? 'local-file' : !platformId ? 'identity' : !provider ? 'source' : ''
   const providerId = provider ? source : 'lx-pending:' + source
   const id = !local && platformId ? platformId : crypto.randomUUID()
@@ -194,13 +206,79 @@ function normalizeTrack(value: unknown, v2: boolean, providers: FilePlaylistProv
     ref: {
       id, kind: 'track', scope: 'provider', providerId,
       ...(provider ? { pluginId: provider.pluginId } : {}),
-      data: { lxMusicInfo: musicInfo, fileImport: { format: 'lx', source, pending, ...(platformId && !local ? { identity: platformId } : {}), ...localFile } }
+      data: {
+        lxMusicInfo: musicInfo,
+        fileImport: { format: 'lx', source, pending, ...(platformId && !local ? { identity: platformId } : {}), ...localFile }
+      }
     }
   }
 }
 
+function normalizeCeruTrack(value: unknown, providers: FilePlaylistProvider[]): Track | null {
+  const raw = object(value)
+  return normalizeTrack(raw, false, providers, 'ceru')
+}
+
+function parseCeruPlaylist(
+  encrypted: string,
+  compressed: boolean,
+  providers: FilePlaylistProvider[],
+  fileName = ''
+): PlaylistFilePreview {
+  let plain = ''
+  try {
+    plain = CryptoJS.AES.decrypt(encrypted.trim(), CERU_PLAYLIST_KEY).toString(CryptoJS.enc.Utf8)
+  } catch {
+    plain = ''
+  }
+  if (!plain) throw new Error('澜音歌单解密失败：文件已损坏或不是澜音导出的 .cpl/.cmpl')
+  const payload = boundedJSON(plain)
+  if (!Array.isArray(payload)) throw new Error('澜音歌单结构损坏：歌曲列表不是数组')
+  if (payload.length > PLAYLIST_FILE_LIMITS.tracks) throw new Error('曲目数量超限（最多 20000 条）')
+  const counts = { records: payload.length, tracks: 0, invalid: 0, duplicates: 0, pending: 0, invalidPlaylists: 0 }
+  const tracks: Track[] = []
+  const seen = new Set<string>()
+  for (const value of payload) {
+    const track = normalizeCeruTrack(value, providers)
+    if (!track) {
+      counts.invalid++
+      continue
+    }
+    const data = object(track.ref.data?.fileImport)
+    const key = data.identity ? data.source + ':' + data.identity : ''
+    if (key && seen.has(key)) {
+      counts.duplicates++
+      continue
+    }
+    if (key) seen.add(key)
+    if (data.pending) counts.pending++
+    tracks.push(track)
+    counts.tracks++
+  }
+  if (!tracks.length) throw new Error('澜音歌单没有可用曲目，未修改本地音乐库')
+  const name = text(fileName.replace(/\.[^.]+$/, ''), 200) || '澜音导入歌单'
+  const format = `澜音歌单 · AES${compressed ? ' · gzip' : ''}`
+  const warnings = ['澜音歌单已在本机解密，仅导入曲目引用与元数据；不会导入账号、设置或脚本。']
+  if (counts.pending) warnings.push('部分曲目未匹配当前音源，已保留为待匹配；安装对应音源后可重新绑定。')
+  if (counts.invalid) warnings.push('部分记录无效，确认导入将只保留预览中的有效项。')
+  return {
+    format,
+    drafts: [{
+      name,
+      tracks,
+      origin: { type: 'file', format }
+    }],
+    counts,
+    warnings
+  }
+}
+
 /** Offline only: detect bytes/schema, extract playlist fields, never install scripts. */
-export async function parsePlaylistFile(input: Uint8Array, providers: FilePlaylistProvider[] = []): Promise<PlaylistFilePreview> {
+export async function parsePlaylistFile(
+  input: Uint8Array,
+  providers: FilePlaylistProvider[] = [],
+  fileName = ''
+): Promise<PlaylistFilePreview> {
   if (!input.length) throw new Error('文件为空')
   if (input.byteLength > PLAYLIST_FILE_LIMITS.inputBytes) throw new Error('文件大小超限（最多 8 MB）')
   const compressed = input[0] === 0x1f && input[1] === 0x8b
@@ -208,7 +286,9 @@ export async function parsePlaylistFile(input: Uint8Array, providers: FilePlayli
   let content: string
   try { content = new TextDecoder('utf-8', { fatal: true }).decode(bytes).replace(/^\uFEFF/, '').trim() }
   catch { throw new Error('文件编码无效，应为 UTF-8 JSON') }
-  if (/^U2FsdGVkX1/.test(content)) throw new Error('已识别澜音 AES 歌单（.cpl/.cmpl），本阶段尚未支持；请使用 LX .lxmc/.json')
+  if (/^U2FsdGVkX1/.test(content)) {
+    return parseCeruPlaylist(content, compressed, providers, fileName)
+  }
   let payload = boundedJSON(content), doubleJSON = false
   if (typeof payload === 'string') { payload = boundedJSON(payload); doubleJSON = true }
   const root = object(payload), type = text(root.type, 64)

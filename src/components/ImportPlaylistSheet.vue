@@ -49,7 +49,7 @@ async function chooseFile(event: Event): Promise<void> {
     const providers = allProviders().map(provider => ({
       ...provider, format: pluginState.plugins.find(plugin => plugin.pluginId === provider.pluginId)?.format
     }))
-    const preview = await parsePlaylistFile(new Uint8Array(await file.arrayBuffer()), providers)
+    const preview = await parsePlaylistFile(new Uint8Array(await file.arrayBuffer()), providers, file.name)
     if (token !== readToken) return
     filePreview.value = preview
     selectedDrafts.value = preview.drafts.map((_, index) => index)
@@ -175,7 +175,7 @@ async function startImport(): Promise<void> {
       </div>
 
       <div v-if="importTab === 'file'" class="file-body pad">
-        <p class="sh-sub">离线导入 LX .lxmc / .json，无需安装音源插件。按文件内容识别；澜音 AES .cpl / .cmpl 本阶段尚未支持。</p>
+        <p class="sh-sub">离线导入 LX .lxmc / .json 或澜音 .cpl / .cmpl，无需安装音源插件。文件只在本机解密和解析，不导入账号、设置或脚本。</p>
         <label class="file-picker">
           <Icon name="folder" :size="18" /> {{ fileBusy ? '正在解析…' : '选择歌单文件' }}
           <input type="file" accept=".lxmc,.json,.cpl,.cmpl,application/json,application/gzip,application/octet-stream" :disabled="fileBusy" aria-label="选择歌单文件" @change="chooseFile" />

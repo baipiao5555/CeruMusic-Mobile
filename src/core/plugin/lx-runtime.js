@@ -12,8 +12,49 @@ async function startLx(core, rawScript, scriptInfo) {
     resolveReady = resolve
     rejectReady = reject
   })
-  const timer = setTimeout(() => rejectReady(new Error('LX source initialization timed out')), 25000)
+  const timer = setTimeout(() => rejectReady(new Error('LX source initialization timed out')), 90000)
   const bytes = (value) => Buffer.from(value)
+
+  // LX often calls window.fetch directly. In the worker that path is subject
+  // to CORS/CSP and cannot use the host's native HTTP bridge, while lx.request
+  // can. Expose a Response-compatible fetch over the same permission-checked
+  // transport so update checks and legacy scripts work on Android too.
+  globalThis.fetch = async function lxFetcher(input, init) {
+    const options = init || {}
+    const request = typeof input === 'object' && input ? input : { url: String(input) }
+    const url = String(request.url || input)
+    const controller = new AbortController()
+    const abort = () => controller.abort()
+    if (options.signal) {
+      if (options.signal.aborted) abort()
+      else options.signal.addEventListener('abort', abort, { once: true })
+    }
+    try {
+      let body = options.body
+      if (body != null && typeof body !== 'string') body = String(body)
+      const response = await core.http.request({
+        url,
+        method: String(options.method || request.method || 'GET').toUpperCase(),
+        headers: { ...(request.headers || {}), ...(options.headers || {}) },
+        body,
+        permissionKey: 'network',
+        timeoutMs: 30_000,
+        raw: true,
+        responseType: 'arraybuffer',
+        operation: {
+          id: 'lx-fetch-' + crypto.randomUUID(),
+          signal: controller.signal,
+          deadlineAt: Date.now() + 30_000
+        }
+      })
+      const raw = Buffer.from(response.body)
+      const headers = {}
+      for (const [key, value] of Object.entries(response.headers || {})) headers[key] = String(value)
+      return new Response(raw, { status: response.status || 200, headers })
+    } finally {
+      options.signal?.removeEventListener?.('abort', abort)
+    }
+  }
 
   function request(url, options, callback) {
     if (typeof options === 'function') {

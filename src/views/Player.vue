@@ -175,19 +175,6 @@ function chooseOffset(value: number): void {
   refreshBackgroundLyrics()
 }
 
-function cycleOffset(direction = 1): void {
-  const index = offsets.indexOf(Number(settingsState.lyricOffsetMs) || 0)
-  const base = index < 0 ? offsets.indexOf(0) : index
-  const nextIndex = (base + direction + offsets.length) % offsets.length
-  chooseOffset(offsets[nextIndex])
-}
-
-function cycleScale(): void {
-  const index = lyricScales.findIndex((item) => item.value === settingsState.lyricScale)
-  const next = lyricScales[(index + 1) % lyricScales.length]
-  updateSettings({ lyricScale: next.value })
-}
-
 const progress = computed(() => {
   const duration = playerState.duration || (track.value?.durationMs ?? 0) / 1000
   if (!duration) return 0
@@ -215,10 +202,6 @@ const qualityShort = computed(() => {
   const label = !playerState.quality && quality && quality !== 'local' ? '自动 · ' + qualityLabel(quality) : qualityLabel(quality)
   return playerState.loading ? (quality ? `${label} · 解析中` : '解析中') : label
 })
-
-const scrollLabel = computed(() =>
-  settingsState.showLyricTranslation ? '翻译已开启' : '翻译已关闭'
-)
 
 function formatTime(value: number): string {
   if (!Number.isFinite(value) || value < 0) return '0:00'
@@ -265,7 +248,7 @@ function openLyrics(): void {
   if (lyricUiTimer) clearTimeout(lyricUiTimer)
   lyricUiTimer = setTimeout(putLyricsToSleep, 1600)
   setStatusBarVisible(true)
-  setTimeout(scrollActiveLyric, 120)
+  setTimeout(scheduleLyricScroll, 120)
 }
 
 function setStatusBarVisible(visible: boolean): void {
@@ -360,7 +343,14 @@ const lyricPreview = computed(() => [-2, -1, 0, 1, 2].map(offset => ({
   line: playerState.lyrics[playerState.activeLyric + offset]
 })))
 
-function scrollActiveLyric(): void {
+/** Before the first timestamp, focus the first line instead of showing only faded context. */
+const focusedLyricIndex = computed(() =>
+  playerState.lyrics.length
+    ? playerState.activeLyric >= 0 ? playerState.activeLyric : 0
+    : -1
+)
+
+function scrollActiveLyric(behavior: ScrollBehavior = 'smooth'): void {
   const box = lyricsBox.value
   if (!box || !lyricFollowing.value) return
   void nextTick(() => {
@@ -368,8 +358,17 @@ function scrollActiveLyric(): void {
     if (!active) return
     // 只滚动歌词容器本身：scrollIntoView 会连带滚动祖先，导致整页跳动
     const top = active.offsetTop - box.clientHeight / 2 + active.offsetHeight / 2
-    box.scrollTo({ top: Math.max(0, top), behavior: 'smooth' })
+    box.scrollTo({ top: Math.max(0, top), behavior })
   })
+}
+
+let lyricScrollTimers: Array<ReturnType<typeof setTimeout>> = []
+function scheduleLyricScroll(): void {
+  lyricScrollTimers.forEach(clearTimeout)
+  lyricScrollTimers = []
+  scrollActiveLyric('auto')
+  lyricScrollTimers.push(setTimeout(() => scrollActiveLyric('smooth'), 90))
+  lyricScrollTimers.push(setTimeout(() => scrollActiveLyric('auto'), 360))
 }
 
 function browseLyrics(): void {
@@ -380,10 +379,15 @@ function browseLyrics(): void {
 function resumeLyricFollow(): void {
   lyricFollowing.value = true
   pokeLyrics()
-  scrollActiveLyric()
+  scheduleLyricScroll()
 }
 
-watch(() => playerState.activeLyric, scrollActiveLyric)
+watch(focusedLyricIndex, () => scrollActiveLyric())
+watch(() => playerState.lyrics.length, () => {
+  if (!playerState.lyrics.length) return
+  lyricFollowing.value = true
+  scheduleLyricScroll()
+})
 watch(track, (value) => {
   lyricFollowing.value = true
   if (!value) {
@@ -410,7 +414,7 @@ onMounted(() => {
     router.replace('/')
     return
   }
-  setTimeout(scrollActiveLyric, 300)
+  setTimeout(scheduleLyricScroll, 300)
   // 返回键先收歌词浮层，再交给 App.vue 处理路由/退出。
   setBackGuard(() => {
     if (playlistTrack.value) {
@@ -442,6 +446,8 @@ onUnmounted(() => {
     clearTimeout(lyricUiTimer)
     lyricUiTimer = undefined
   }
+  lyricScrollTimers.forEach(clearTimeout)
+  lyricScrollTimers = []
   setBackGuard(null)
   setStatusBarVisible(true)
 })
@@ -581,28 +587,23 @@ onUnmounted(() => {
         <img :src="track.artwork || '/default-cover.png'" alt="" />
         <div class="ly-veil" />
       </div>
-      <header class="p-top ly-top">
-        <button class="iconbtn glass" aria-label="收起歌词" @click.stop="closeLyrics">
+      <header class="ly-head">
+        <button class="ly-collapse" aria-label="收起歌词" @click.stop="closeLyrics">
           <Icon name="chevron-down" :size="20" />
         </button>
-        <div class="p-head">
-            <span class="p-head-k">正在播放</span>
-            <span class="p-head-s truncate">{{ track.title }} · {{ track.artist }}</span>
+        <div class="ly-now">
+          <strong class="truncate">{{ track.title }}</strong>
+          <span class="truncate">{{ track.artist || '未知歌手' }}</span>
         </div>
-        <div class="row g6">
-          <button class="iconbtn glass" aria-label="歌词偏移" @click="cycleOffset(1)">
-            <Icon name="swap" :size="18" />
+        <div class="ly-head-actions">
+          <button class="ly-round" aria-label="播放设置与定时" @click.stop="openSettings">
+            <Icon name="timer" :size="20" />
           </button>
-          <button class="iconbtn glass" aria-label="歌词字号" @click="cycleScale">
-            <Icon name="size" :size="18" />
+          <button class="ly-round" aria-label="播放队列" @click.stop="showQueue = true">
+            <Icon name="queue" :size="20" />
           </button>
         </div>
       </header>
-
-      <nav class="p-tabs ly-tabs" aria-label="播放视图">
-        <button aria-pressed="false" @click.stop="closeLyrics">歌曲</button>
-        <button class="active" aria-pressed="true" @click.stop="pokeLyrics">歌词</button>
-      </nav>
       <div
         ref="lyricsBox"
         class="ly-box"
@@ -616,13 +617,14 @@ onUnmounted(() => {
             :key="index"
             class="ly-line"
             :class="{
-              cur: index === playerState.activeLyric,
-              near: Math.abs(index - playerState.activeLyric) <= 3,
-              passed: index < playerState.activeLyric
+              cur: index === focusedLyricIndex,
+              near: Math.abs(index - focusedLyricIndex) <= 3,
+              passed: index < focusedLyricIndex
             }"
+            :aria-current="index === focusedLyricIndex ? 'true' : undefined"
             @click.stop="onLyricLineTap(line)"
           >
-            <template v-if="index === playerState.activeLyric">
+            <template v-if="index === focusedLyricIndex">
               <span
                 v-for="(char, charIndex) in lyricChars(line.text)"
                 :key="charIndex"
@@ -652,6 +654,14 @@ onUnmounted(() => {
 
       <footer class="ly-foot">
         <button v-if="!lyricFollowing" class="ly-follow" @click.stop="resumeLyricFollow">回到当前歌词</button>
+        <button
+          class="ly-translate"
+          :aria-pressed="settingsState.showLyricTranslation"
+          @click.stop="updateSettings({ showLyricTranslation: !settingsState.showLyricTranslation })"
+        >
+          <span class="ly-translate-glyph">文A</span>
+          {{ settingsState.showLyricTranslation ? '隐藏翻译' : '显示翻译' }}
+        </button>
         <div class="p-seek tight">
           <input
             class="p-range"
@@ -687,12 +697,6 @@ onUnmounted(() => {
           <button class="p-aux" aria-label="播放队列" @click="showQueue = true">
             <Icon name="queue" :size="22" />
           </button>
-        </div>
-        <div class="ly-tools">
-          <button :aria-label="scrollLabel" :aria-pressed="settingsState.showLyricTranslation" @click="updateSettings({ showLyricTranslation: !settingsState.showLyricTranslation })">译</button>
-          <button :aria-label="favorite ? '取消喜欢' : '喜欢歌曲'" :aria-pressed="favorite" @click="toggleFavorite(track)"><Icon :name="favorite ? 'heart-filled' : 'heart'" :size="20" /></button>
-          <span>偏移 {{ offsetLabel(Number(settingsState.lyricOffsetMs) || 0) }}</span>
-          <button aria-label="歌词与播放设置" @click="openSettings"><Icon name="more" :size="22" /></button>
         </div>
       </footer>
     </div>
@@ -943,31 +947,45 @@ onUnmounted(() => {
 .p-quality-note { margin: 0; padding: 0 20px 12px; font-size: 12px; color: var(--ink-3); }
 
 /* 歌词仍是独立层，自动跟随与手动浏览分开，不改播放器的歌词时间轴。 */
-.ly { position: absolute; inset: 0; z-index: 20; display: flex; flex-direction: column; background: #192d48; }
-.ly-top, .ly-tabs, .ly-foot { position: relative; z-index: 2; flex: none; }
-.ly-top .row { gap: 0; }
-.ly-top .p-head-s { max-width: 100%; }
-.ly-box { position: relative; z-index: 2; flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; padding: 12vh 28px 34vh; scrollbar-width: none; -webkit-mask-image: linear-gradient(180deg, transparent, #000 8%, #000 91%, transparent); mask-image: linear-gradient(180deg, transparent, #000 8%, #000 91%, transparent); }
+.ly { position: absolute; inset: 0; z-index: 20; display: flex; flex-direction: column; background: #d8d7d1; color: #173447; }
+.ly-bg img { filter: blur(68px) saturate(.66) brightness(1.06); transform: scale(1.32); opacity: .9; }
+.ly-veil { background: linear-gradient(180deg, rgba(255,255,255,.35), rgba(248,246,239,.28) 45%, rgba(255,255,255,.60)); }
+.ly-head { position: relative; z-index: 3; flex: none; display: grid; grid-template-columns: 42px minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: calc(var(--safe-top) + 10px) 24px 4px; }
+.ly-collapse { display: grid; place-items: center; width: 42px; height: 42px; border-radius: 50%; color: #14374e; opacity: .78; }
+.ly-now { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.ly-now strong { min-width: 0; color: #14374e; font-family: var(--sans); font-size: 24px; font-weight: 600; line-height: 1.2; letter-spacing: -.5px; text-shadow: 0 1px 16px #fff8; }
+.ly-now span { color: rgba(29,65,86,.62); font-size: 13px; line-height: 1.35; }
+.ly-head-actions { display: flex; gap: 10px; }
+.ly-round { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%; color: #173d54; background: rgba(255,255,255,.58); border: 1px solid rgba(255,255,255,.62); box-shadow: 0 8px 26px rgba(32,61,79,.10); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
+.ly-round:active { transform: scale(.96); }
+.ly-box { position: relative; z-index: 2; flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; padding: 28vh 30px 28vh; scrollbar-width: none; -webkit-mask-image: linear-gradient(180deg, transparent, #000 7%, #000 92%, transparent); mask-image: linear-gradient(180deg, transparent, #000 7%, #000 92%, transparent); }
 .ly-box::-webkit-scrollbar { display: none; }
-.ly-line { position: relative; margin: 0; padding: 12px 0; font-family: var(--lyric-font, var(--sans)); font-size: calc(23px * var(--ly-scale, 1)); font-weight: 650; line-height: 1.55; color: #a4b8d5; overflow-wrap: anywhere; cursor: pointer; opacity: 0; filter: none; transition: color .25s ease, opacity .25s ease, filter .25s ease; }
-.ly-line.near { opacity: .28; filter: blur(2.2px); }
-.ly-line.near.passed { opacity: .18; }
-.ly-line.cur { color: #fff; opacity: 1; filter: none; }
-.ly-line.passed { color: #b6c6dc; }
-.ly-char { color: #bfd0e8; transition: color .16s linear; }
-.ly-char.on { color: #fff; text-shadow: 0 0 12px #ffffff20; }
-.ly-tr { display: block; margin-top: 5px; font-family: var(--sans); font-weight: 400; font-size: calc(13px * var(--ly-scale, 1)); line-height: 1.55; color: #b9cce6; }
-.ly-line.cur .ly-tr { color: #e3ecfa; }
-.ly-empty { padding: 40px 0; text-align: center; }
-.ly-empty .meta { color: #c5d4e8; }
-.ly-foot { padding: 0 28px calc(10px + var(--safe-bottom)); }
+.ly-line { position: relative; margin: 0; padding: 10px 0; font-family: var(--lyric-font, var(--sans)); font-size: calc(31px * var(--ly-scale, 1)); font-weight: 400; line-height: 1.38; letter-spacing: -.55px; color: rgba(255,255,255,.88); overflow-wrap: anywhere; cursor: pointer; opacity: .16; filter: blur(2.4px); transition: color .25s ease, opacity .25s ease, filter .25s ease; }
+.ly-line.near { opacity: .56; filter: blur(1.4px); }
+.ly-line.near.passed { opacity: .32; }
+.ly-line.cur { opacity: 1; filter: none; }
+.ly-line.passed { color: rgba(255,255,255,.7); }
+.ly-char { color: rgba(255,255,255,.92); transition: color .16s linear; }
+.ly-char.on { color: #173d54; text-shadow: none; }
+.ly-tr { display: block; margin-top: 7px; font-family: var(--sans); font-weight: 400; font-size: calc(14px * var(--ly-scale, 1)); line-height: 1.5; color: rgba(255,255,255,.62); }
+.ly-line.cur .ly-tr { color: #64747a; }
+.ly-empty { padding: 40px 0; text-align: center; color: #173447; }
+.ly-empty .meta { color: #4f626d; }
+.ly-foot { position: relative; z-index: 2; flex: none; padding: 0 30px calc(12px + var(--safe-bottom)); color: #14374e; }
 .ly-ctrl { margin-top: 10px; }
-.ly-tools { display: flex; align-items: center; justify-content: space-between; min-height: 44px; margin-top: 8px; color: #bbcee8; font-size: 12px; }
-.ly-tools button { display: grid; place-items: center; min-width: 44px; min-height: 44px; color: #d5e3f7; font-size: 15px; }
-.ly-tools button[aria-pressed="true"] { color: #fff; }
-.ly-follow { position: absolute; right: 28px; top: -44px; min-height: 40px; padding: 0 14px; border-radius: 20px; background: #ecf4ff; color: #20395b; font-size: 12px; box-shadow: 0 2px 12px #0b1a3133; }
-.ly-top, .ly-tabs, .ly-foot { transition: opacity .28s ease; }
-.ly.ly-idle .ly-top, .ly.ly-idle .ly-tabs, .ly.ly-idle .ly-foot { opacity: 0; pointer-events: none; }
+.ly .p-times { color: rgba(27,58,78,.74); }
+.ly .p-range::-webkit-slider-runnable-track { height: 4px; border-radius: 4px; background: linear-gradient(90deg, #173d54 var(--p, 0%), rgba(31,66,88,.18) var(--p, 0%)); }
+.ly .p-range::-webkit-slider-thumb { width: 10px; height: 10px; margin-top: -3px; background: #173d54; box-shadow: 0 2px 8px rgba(23,61,84,.25); }
+.ly .p-range::-moz-range-track { height: 4px; border-radius: 4px; background: rgba(31,66,88,.18); }
+.ly .p-range::-moz-range-progress { height: 4px; background: #173d54; }
+.ly .p-range::-moz-range-thumb { width: 10px; height: 10px; border: 0; background: #173d54; }
+.ly .p-aux, .ly .p-skip, .ly .p-play { color: #14374e; }
+.ly .p-play.sm { width: 58px; height: 58px; border: 0; background: transparent; color: #14374e; }
+.ly-translate { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 42px; margin: 0 0 8px auto; padding: 0 16px; border-radius: 999px; background: rgba(255,255,255,.58); border: 1px solid rgba(255,255,255,.6); color: #173d54; font-size: 13px; font-weight: 500; box-shadow: 0 6px 22px rgba(32,61,79,.08); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
+.ly-translate-glyph { font-weight: 700; letter-spacing: -.5px; }
+.ly-follow { position: absolute; right: 30px; top: -46px; min-height: 40px; padding: 0 14px; border-radius: 20px; background: rgba(255,255,255,.78); color: #173d54; font-size: 12px; box-shadow: 0 2px 14px #173d5422; }
+.ly-head, .ly-foot { transition: opacity .28s ease; }
+.ly.ly-idle .ly-head, .ly.ly-idle .ly-foot { opacity: 0; pointer-events: none; }
 
 /* 白色半屏队列覆盖在原播放器上，不再复制一份模糊的当前歌曲。 */
 .q-mask { flex-direction: column; justify-content: flex-end; align-items: center; background: transparent; -webkit-backdrop-filter: none; backdrop-filter: none; }
@@ -1024,13 +1042,14 @@ onUnmounted(() => {
   .p-play, .ly-ctrl .p-play.sm { width: 60px; height: 60px; }
   .ly-line { font-size: calc(21px * var(--ly-scale, 1)); padding: 8px 0; }
   .ly-foot { padding-bottom: calc(6px + var(--safe-bottom)); }
-  .ly-tools { margin-top: 2px; }
   .q-sheet { height: 70vh; height: 70dvh; }
 }
 @media (max-width: 374px) {
   .p-main, .ly-foot { padding-left: 22px; padding-right: 22px; }
   .ly-box { padding-left: 24px; padding-right: 24px; }
-  .ly-top { padding-left: 8px; padding-right: 8px; }
+  .ly-head { padding-left: 14px; padding-right: 14px; gap: 8px; }
+  .ly-now strong { font-size: 21px; }
+  .ly-round { width: 40px; height: 40px; }
   .q-row { gap: 6px; }
   .q-track { gap: 6px; }
   .q-dur { display: none; }
@@ -1064,7 +1083,7 @@ onUnmounted(() => {
   }
   .p-title { font-size: 25px; }
   .p-lyric-cur { font-size: 18px; }
-  .ly-top {
+  .ly-head {
     padding-left: max(18px, calc((100% - 920px) / 2));
     padding-right: max(18px, calc((100% - 920px) / 2));
   }
@@ -1076,7 +1095,7 @@ onUnmounted(() => {
     padding-left: max(28px, calc((100% - 880px) / 2));
     padding-right: max(28px, calc((100% - 880px) / 2));
   }
-  .ly-line { font-size: calc(24px * var(--ly-scale, 1)); }
+  .ly-line { font-size: calc(28px * var(--ly-scale, 1)); }
 }
 
 /* 横屏平板：封面与歌词/控制区分两栏，避免把唱片拉到整屏宽。 */

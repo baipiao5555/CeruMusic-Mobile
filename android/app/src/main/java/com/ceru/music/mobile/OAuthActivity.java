@@ -1,15 +1,20 @@
 package com.ceru.music.mobile;
 
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.view.Gravity;
+import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
+import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -18,12 +23,15 @@ import androidx.appcompat.app.AppCompatActivity;
 /** Reliable in-app OAuth page. Some Android browsers block custom-scheme callbacks. */
 public class OAuthActivity extends AppCompatActivity {
     private WebView webView;
+    private TextView status;
+    private String authUrl;
+    private boolean completed;
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        String url = getIntent().getStringExtra("url");
-        if (url == null || url.isEmpty()) {
+        authUrl = getIntent().getStringExtra("url");
+        if (authUrl == null || authUrl.isEmpty()) {
             setResult(RESULT_CANCELED);
             finish();
             return;
@@ -47,14 +55,27 @@ public class OAuthActivity extends AppCompatActivity {
         title.setTextSize(17);
         title.setGravity(Gravity.CENTER);
         title.setTextColor(Color.rgb(24, 45, 34));
+        TextView browser = new TextView(this);
+        browser.setText("浏览器");
+        browser.setTextSize(13);
+        browser.setGravity(Gravity.CENTER);
+        browser.setTextColor(Color.rgb(8, 123, 87));
+        browser.setOnClickListener(v -> openInBrowser());
         bar.addView(back, new LinearLayout.LayoutParams(dp(56), ViewGroup.LayoutParams.MATCH_PARENT));
         bar.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
+        bar.addView(browser, new LinearLayout.LayoutParams(dp(72), ViewGroup.LayoutParams.MATCH_PARENT));
         root.addView(bar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)));
 
+        FrameLayout body = new FrameLayout(this);
         webView = new WebView(this);
         webView.setBackgroundColor(Color.WHITE);
         webView.getSettings().setJavaScriptEnabled(true);
         webView.getSettings().setDomStorageEnabled(true);
+        webView.getSettings().setDatabaseEnabled(true);
+        webView.getSettings().setJavaScriptCanOpenWindowsAutomatically(true);
+        webView.getSettings().setLoadsImagesAutomatically(true);
+        webView.getSettings().setAllowFileAccess(false);
+        webView.getSettings().setAllowContentAccess(false);
         webView.getSettings().setMediaPlaybackRequiresUserGesture(false);
         CookieManager cookies = CookieManager.getInstance();
         cookies.setAcceptCookie(true);
@@ -64,11 +85,24 @@ public class OAuthActivity extends AppCompatActivity {
                 if (uri != null && "cerumusic".equalsIgnoreCase(uri.getScheme())
                         && ("login".equalsIgnoreCase(uri.getHost()) || "logout".equalsIgnoreCase(uri.getHost()))
                         && "/callback".equals(uri.getPath())) {
+                    if (completed) return true;
+                    completed = true;
                     setResult(RESULT_OK, new Intent().setData(uri));
                     finish();
                     return true;
                 }
                 return false;
+            }
+
+            @Override
+            public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                if (handle(Uri.parse(url))) return;
+                showStatus("正在加载登录页…");
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                if (!completed) hideStatus();
             }
 
             @Override
@@ -80,16 +114,75 @@ public class OAuthActivity extends AppCompatActivity {
             public boolean shouldOverrideUrlLoading(WebView view, String url) {
                 return handle(Uri.parse(url));
             }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                if (request.isForMainFrame()) showLoadError();
+            }
+
+            @SuppressWarnings("deprecation")
+            @Override
+            public void onReceivedError(WebView view, int errorCode, String description, String failingUrl) {
+                showLoadError();
+            }
         });
-        root.addView(webView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        body.addView(webView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        status = new TextView(this);
+        status.setTextSize(13);
+        status.setTextColor(Color.rgb(55, 72, 66));
+        status.setGravity(Gravity.CENTER);
+        status.setPadding(dp(18), dp(12), dp(18), dp(12));
+        GradientDrawable bubble = new GradientDrawable();
+        bubble.setColor(Color.rgb(244, 250, 247));
+        bubble.setCornerRadius(dp(14));
+        status.setBackground(bubble);
+        status.setOnClickListener(v -> {
+            showStatus("正在重新加载登录页…");
+            webView.reload();
+        });
+        FrameLayout.LayoutParams statusParams = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+        statusParams.setMargins(dp(24), 0, dp(24), 0);
+        body.addView(status, statusParams);
+        root.addView(body, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         setContentView(root);
-        webView.loadUrl(url);
+        webView.loadUrl(authUrl);
     }
 
     @Override
     public void onBackPressed() {
         setResult(RESULT_CANCELED);
         super.onBackPressed();
+    }
+
+    private void showStatus(String message) {
+        if (status == null) return;
+        status.setText(message);
+        status.setVisibility(View.VISIBLE);
+    }
+
+    private void hideStatus() {
+        if (status != null) status.setVisibility(View.GONE);
+    }
+
+    private void showLoadError() {
+        showStatus("登录页加载失败\n点此重试，或改用右上角系统浏览器");
+    }
+
+    private void openInBrowser() {
+        if (authUrl == null || authUrl.isEmpty()) return;
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(authUrl));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+            setResult(RESULT_CANCELED);
+            finish();
+        } catch (ActivityNotFoundException error) {
+            showStatus("没有可用的系统浏览器\n请更新系统 WebView 后重试");
+        } catch (Exception error) {
+            showStatus("无法打开系统浏览器\n" + (error.getMessage() == null ? "" : error.getMessage()));
+        }
     }
 
     private int dp(int value) {

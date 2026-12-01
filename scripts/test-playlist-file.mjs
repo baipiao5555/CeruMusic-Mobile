@@ -6,7 +6,9 @@ import { createHash } from 'node:crypto'
 const product = process.env.CERU_SOURCE_ROOT || new URL('..',import.meta.url).pathname.replace(/^\/([A-Za-z]:)/,'$1')
 const work = product
 const evidence = process.env.CERU_QA_DIR || product + '/../evidence'
-const { build } = createRequire(product + '/package.json')('esbuild')
+const require = createRequire(product + '/package.json')
+const { build } = require('esbuild')
+const CryptoJS = require('crypto-js')
 const source = process.argv.includes('--staged') ? work + '/src/core/playlistFile.ts' : product + '/src/core/playlistFile.ts'
 const bundled = await build({ absWorkingDir: product, entryPoints: [source], bundle: true, format: 'esm', platform: 'browser', write: false, logLevel: 'silent', nodePaths: [product + '/node_modules'] })
 const { parsePlaylistFile, PLAYLIST_FILE_LIMITS } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64'))
@@ -19,6 +21,14 @@ const part = { type: 'playListPart_v2', data: { id: 'external-list-1', name: 'LX
 const all = { type: 'playList_v2', data: [part.data, { id: 'empty', name: '空歌单', list: [] }] }
 const legacy = { type: 'playListPart', data: { id: 'old', name: '旧版样本', list: [{ source: 'tx', id: 'internal', songmid: 'OLDMID', songId: 44, strMediaMid: 'OLDMEDIA', name: '旧版QQ', singer: '歌手', types: [{ type: '128k' }], _types: { '320k': { size: '4M' } } }] } }
 const providers = ['kw', 'kg', 'tx'].map(providerId => ({ providerId, pluginId: 'test.lx', pluginName: 'LX 测试插件', format: 'lx' }))
+const ceruProviders = [{ providerId: 'kw', pluginId: 'test.ceru', pluginName: 'Ceru 测试插件', format: 'ceru' }]
+const ceruItems = [
+  { source: 'kw', songmid: 'CERU-101', name: '澜音歌单样本', singer: '歌手', albumName: '专辑', albumId: 'album-1', interval: '03:20', img: 'https://example.test/ceru.jpg?token=secret', types: ['128k'], _types: { '320k': { size: '8M' } }, pluginResource: { pluginId: 'desktop.source', providerId: 'kw', kind: 'track', id: 'CERU-101', scope: 'provider', data: { token: 'DO-NOT-IMPORT' } } },
+  { source: 'custom', songmid: 'CUSTOM-1', name: '未安装来源', singer: '歌手', interval: '02:00', types: ['128k'], pluginResource: { providerId: 'custom', kind: 'track', id: 'CUSTOM-1', scope: 'provider' } },
+  { source: 'kw', songmid: 'CERU-101', name: '澜音歌单样本', singer: '歌手', interval: '03:20', pluginResource: { providerId: 'kw', kind: 'track', id: 'CERU-101', scope: 'provider' } }
+]
+const ceruCpl = CryptoJS.AES.encrypt(JSON.stringify(ceruItems), 'CeruMusic-PlaylistSecretKey').toString()
+const ceruCmpl = gzipSync(bytes(ceruCpl))
 const checks = []
 function check(name, actual, expected = true) { assert.deepEqual(actual, expected, name); checks.push({ name, actual, expected, result: 'PASS' }); console.log(JSON.stringify(checks.at(-1))) }
 async function reject(name, input, pattern) { await assert.rejects(parsePlaylistFile(input), pattern); check(name, true) }
@@ -73,11 +83,18 @@ await reject('invalid UTF8 rejected', new Uint8Array([0xff, 0xfe, 0xff]), /编�
 await reject('playlist count limit', bytes({ type: 'playList_v2', data: Array.from({ length: 501 }, () => ({ list: [] })) }), /歌单数量超限/)
 await reject('track count limit', bytes({ type: 'playListPart_v2', data: { list: Array.from({ length: 20001 }, () => ({ source: 'kw', name: 'a', meta: { songId: 1 } })) } }), /曲目数量超限/)
 await reject('input size limit', new Uint8Array(PLAYLIST_FILE_LIMITS.inputBytes + 1), /文件大小超限/)
-await reject('AES cpl honestly unsupported', bytes('U2FsdGVkX18abc'), /尚未支持/)
-await reject('gzip AES cmpl honestly unsupported', gzipSync(bytes('U2FsdGVkX18abc')), /尚未支持/)
+result = await parsePlaylistFile(bytes(ceruCpl), ceruProviders, '我的澜音.cpl')
+check('LanYin cpl decrypts without extension metadata', result.format, '澜音歌单 · AES')
+check('LanYin cpl uses file name as playlist name', result.drafts[0].name, '我的澜音')
+check('LanYin cpl binds installed provider and deduplicates', [result.counts.tracks, result.counts.duplicates, result.counts.pending, result.drafts[0].tracks[0].pluginId], [2, 1, 1, 'test.ceru'])
+check('LanYin public playlist does not import plugin private data or credentials', /DO-NOT-IMPORT|token=secret/.test(JSON.stringify(result)), false)
+result = await parsePlaylistFile(ceruCmpl, ceruProviders, '我的澜音.cmpl')
+check('LanYin cmpl gunzip + decrypt', [result.format, result.drafts[0].tracks.length], ['澜音歌单 · AES · gzip', 2])
+await reject('corrupt LanYin ciphertext rejects', bytes('U2FsdGVkX1-not-valid'), /澜音歌单解密失败/)
+await reject('corrupt LanYin gzip rejects', gzipSync(bytes('U2FsdGVkX1-not-valid')), /澜音歌单解密失败/)
 check('ancient default list supported', (await parsePlaylistFile(bytes({ type: 'defautlList', data: legacy.data }))).drafts[0].tracks[0].id, 'OLDMID')
 check('legacy full playlist supported', (await parsePlaylistFile(bytes({ type: 'playList', data: [legacy.data] }))).drafts[0].tracks.length, 1)
-const fixtures = { 'single-v2.lxmc': gzip, 'all-v2.lxmc': gzipSync(bytes(all)), 'single-v2.json': bytes(part), 'legacy-double.json': bytes(JSON.stringify(JSON.stringify(legacy))), 'invalid.json': bytes('{broken') }
+const fixtures = { 'single-v2.lxmc': gzip, 'all-v2.lxmc': gzipSync(bytes(all)), 'single-v2.json': bytes(part), 'legacy-double.json': bytes(JSON.stringify(JSON.stringify(legacy))), 'ceru-playlist.cpl': bytes(ceruCpl), 'ceru-playlist.cmpl': ceruCmpl, 'invalid.json': bytes('{broken') }
 await fs.mkdir(evidence + '/file-import-fixtures', { recursive: true })
 const hashes = {}
 for (const [name, content] of Object.entries(fixtures)) { await fs.writeFile(evidence + '/file-import-fixtures/' + name, content); hashes[name] = createHash('sha256').update(content).digest('hex') }

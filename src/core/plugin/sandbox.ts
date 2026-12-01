@@ -140,13 +140,11 @@ ${runtime[0]}
   };
   var bridge = Object.freeze({ postMessage: function (message) { send(message); } });
   globalThis.parent = bridge;
-  globalThis.window = {
-    addEventListener: function (type, listener) {
-      listen(type, type === "message"
-        ? function (event) { listener({ source: bridge, data: event.data }); }
-        : listener);
-    }
-  };
+  // LX plugins commonly choose window whenever it exists, then use timers,
+  // crypto and storage from it. A partial window shim made those plugins fail
+  // before send("inited"). Keep window === the worker global and only replace
+  // parent with the constrained bridge.
+  globalThis.window = globalThis;
 })();
 ${nodeGlobalsBootstrap}
 ${runtime[1]}
@@ -238,11 +236,15 @@ export class IframePluginSandbox {
     this.iframe = iframe
 
     await new Promise<void>((resolve, reject) => {
+      // LX scripts often run a full obfuscated bootstrap and an optional
+      // network self-check before send("inited"). Low-end devices can exceed
+      // the old fixed 30s limit even when startup eventually succeeds.
+      const startupTimeout = guest || manifest.format === 'lx' ? 120_000 : 30_000
       const timer = setTimeout(() => {
         cleanup()
         this.dispose()
         reject(new Error('插件启动超时'))
-      }, guest ? 120_000 : 30_000)
+      }, startupTimeout)
 
       const onMessage = (event: MessageEvent) => {
         if (!this.iframe || event.source !== this.iframe.contentWindow) return

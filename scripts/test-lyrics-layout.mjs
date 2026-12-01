@@ -57,7 +57,17 @@ try {
     state.playing = false
     state.loading = false
   }, { track, lyrics })
+  await page.evaluate(() => { location.hash = '#/player' })
+  await page.locator('.player .p-title').filter({ hasText: 'Fatal Love' }).waitFor()
   await page.waitForTimeout(250)
+  await page.screenshot({ path: out + '/歌曲页-浅色背景.png' })
+  const playerTheme = await page.locator('.player').evaluate(player => {
+    const title = player.querySelector('.p-title')
+    const veil = player.querySelector('.p-veil')
+    return { background: getComputedStyle(player).backgroundColor, title: getComputedStyle(title).color, veil: getComputedStyle(veil).backgroundImage }
+  })
+  assert.equal(playerTheme.background, 'rgb(216, 215, 209)')
+  assert.equal(playerTheme.title, 'rgb(20, 55, 78)')
   await page.locator('.p-tabs').getByRole('button', { name: '歌词', exact: true }).click()
   await page.locator('.ly').waitFor()
   await page.waitForTimeout(260)
@@ -86,6 +96,12 @@ try {
   assert.ok(geometry.opacity > 0.95, 'focused line must not be faded')
   assert.equal(geometry.filter, 'none')
   assert.ok(geometry.visibleContext >= 1, 'context lines must not disappear completely')
+  const lyricsBackground = await page.locator('.ly').evaluate(element => ({
+    background: getComputedStyle(element).backgroundColor,
+    veil: getComputedStyle(element.querySelector('.ly-veil')).backgroundImage
+  }))
+  assert.equal(lyricsBackground.background, playerTheme.background)
+  assert.equal(lyricsBackground.veil, playerTheme.veil)
   await page.screenshot({ path: out + '/歌词页-参考样式.png' })
 
   await page.evaluate(() => { window.__ceruDebug.player.playerState.activeLyric = 2 })
@@ -94,7 +110,7 @@ try {
   await page.screenshot({ path: out + '/歌词页-当前行.png' })
   assert.deepEqual(errors, [])
   fs.writeFileSync(out + '/lyrics-layout-verification.json', JSON.stringify({
-    result: 'PASS', geometry, errors, scope: 'Actual Vue Player with synthetic state; not Android device rendering'
+    result: 'PASS', geometry, playerTheme, lyricsBackground, errors, scope: 'Actual Vue Player with synthetic state; not Android device rendering'
   }, null, 2))
   console.log('PASS lyrics page reference layout and pre-first-line focus', JSON.stringify(geometry))
 } finally {

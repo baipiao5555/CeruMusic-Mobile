@@ -946,6 +946,38 @@ onUnmounted(() => {
 .p-quality { display: flex; gap: 8px; flex-wrap: wrap; padding: 2px 20px 12px; }
 .p-quality-note { margin: 0; padding: 0 20px 12px; font-size: 12px; color: var(--ink-3); }
 
+/* 歌曲页与歌词页共用同一套浅色模糊封面背景。 */
+.player { background: #d8d7d1; color: #173447; }
+.p-bg img { filter: blur(68px) saturate(.66) brightness(1.06); transform: scale(1.32); opacity: .9; }
+.p-veil { background: linear-gradient(180deg, rgba(255,255,255,.35), rgba(248,246,239,.28) 45%, rgba(255,255,255,.60)); }
+.p-top .iconbtn { color: #14374e; }
+.p-head-k { color: #14374e; }
+.p-head-s { color: rgba(29,65,86,.62); }
+.p-tabs button { color: rgba(29,65,86,.58); }
+.p-tabs button.active { color: #14374e; }
+.p-tabs button.active::after { background: #173d54; }
+.p-title { color: #14374e; }
+.p-artist { color: rgba(29,65,86,.62); }
+.p-lyric { color: #173447; }
+.p-lyric-line { color: rgba(255,255,255,.72); }
+.p-lyric-line.past { color: rgba(255,255,255,.48); }
+.p-lyric-context { color: rgba(30,67,88,.42); }
+.p-lyric-cur { color: rgba(23,61,84,.36); }
+.pl-char { color: rgba(23,61,84,.36); }
+.pl-char.on { color: #173d54; }
+.p-lyric-empty { color: #4f626d; }
+.p-tool { color: rgba(23,61,84,.72); }
+.p-quality-button, .p-quality-button span { color: #173d54; }
+.p-range::-webkit-slider-runnable-track { background: linear-gradient(90deg, #173d54 var(--p, 0%), rgba(31,66,88,.18) var(--p, 0%)); }
+.p-range::-webkit-slider-thumb { background: #173d54; }
+.p-range::-moz-range-track { background: rgba(31,66,88,.18); }
+.p-range::-moz-range-progress { background: #173d54; }
+.p-range::-moz-range-thumb { background: #173d54; }
+.p-times { color: rgba(27,58,78,.74); }
+.p-aux, .p-skip, .p-play { color: #14374e; }
+.p-play { border-color: #173d54; }
+.p-favorite.on { color: #0b8a64; }
+
 /* 歌词仍是独立层，自动跟随与手动浏览分开，不改播放器的歌词时间轴。 */
 .ly { position: absolute; inset: 0; z-index: 20; display: flex; flex-direction: column; background: #d8d7d1; color: #173447; }
 .ly-bg img { filter: blur(68px) saturate(.66) brightness(1.06); transform: scale(1.32); opacity: .9; }

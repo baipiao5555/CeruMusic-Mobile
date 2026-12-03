@@ -6,10 +6,19 @@ export async function installMusicFreeAdapter(core: any, source: string, manifes
   let axios: any
   axios=modules.axios.create({adapter:async (input:any)=>{
     const url=axios.getUri(input)
+    const source=input.data
+    const headers=input.headers?.toJSON?input.headers.toJSON():{...input.headers}
+    let body:string|undefined
+    if(source!=null){
+      if(typeof source==='string')body=source
+      else if(typeof URLSearchParams!=='undefined'&&source instanceof URLSearchParams){body=source.toString();if(!Object.keys(headers).some(key=>key.toLowerCase()==='content-type'))headers['Content-Type']='application/x-www-form-urlencoded'}
+      else if(typeof ArrayBuffer!=='undefined'&&(source instanceof ArrayBuffer||ArrayBuffer.isView(source)))body=String(source)
+      else{body=JSON.stringify(source);if(!Object.keys(headers).some(key=>key.toLowerCase()==='content-type'))headers['Content-Type']='application/json'}
+    }
     // The SDK convenience HTTP client drops binary/text options. Use its same
     // permission-checked Host broker so audio probes are not decoded as JSON/text.
-    const response=await core.http.request({url,permissionKey:'network',method:input.method,headers:input.headers?.toJSON?input.headers.toJSON():input.headers,
-      body:input.data==null?undefined:String(input.data),timeoutMs:Math.min(20_000,Number(input.timeout)||12_000),
+    const response=await core.http.request({url,permissionKey:'network',method:input.method,headers,body,
+      timeoutMs:Math.min(20_000,Number(input.timeout)||12_000),
       responseType:input.responseType==='arraybuffer'?'arraybuffer':undefined,raw:input.responseType==='text'})
     const data=input.responseType==='arraybuffer'&&ArrayBuffer.isView(response.body)?new Uint8Array(response.body.buffer,response.body.byteOffset,response.body.byteLength).slice().buffer:response.body
     const result={data,status:response.status,statusText:String(response.status),headers:response.headers,config:input}

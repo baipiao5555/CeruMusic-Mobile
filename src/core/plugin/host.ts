@@ -389,11 +389,26 @@ export class PluginHost {
       this.controllers.set(operationId, controllers)
       const timer = setTimeout(() => controller.abort(), 60_000)
       try {
+        const headers = { ...(data.headers && typeof data.headers === 'object' ? data.headers : {}) }
+        let requestBody = data.body
+        if (requestBody != null && typeof requestBody !== 'string') {
+          if (typeof URLSearchParams !== 'undefined' && requestBody instanceof URLSearchParams) {
+            requestBody = requestBody.toString()
+            if (!Object.keys(headers).some((key) => key.toLowerCase() === 'content-type')) {
+              headers['Content-Type'] = 'application/x-www-form-urlencoded'
+            }
+          } else {
+            requestBody = JSON.stringify(requestBody)
+            if (!Object.keys(headers).some((key) => key.toLowerCase() === 'content-type')) {
+              headers['Content-Type'] = 'application/json'
+            }
+          }
+        }
         const response = await requestRemote({
           url: url.href,
           method: data.method,
-          headers: data.headers,
-          body: data.body,
+          headers,
+          body: requestBody,
           timeoutMs: data.timeoutMs,
           raw: data.raw === true,
           responseType: data.responseType === 'arraybuffer' ? 'arraybuffer' : undefined,

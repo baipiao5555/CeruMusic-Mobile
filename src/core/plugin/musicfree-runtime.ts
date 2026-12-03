@@ -146,7 +146,7 @@ export async function installMusicFreeAdapter(core: any, source: string, manifes
     implementations.playlists??={}
     implementations.playlists.get=method(async(resource:any,cursor:any)=>list(await getSheet(resource.data?.musicfree,Number(cursor)||1),Number(cursor)||1))
   }
-  if(typeof plugin.importMusicSheet==='function'){
+  if(typeof plugin.importMusicSheet==='function'&&manifest.contributes?.playlistImporters?.some((p:any)=>p.id==='mf-import')){
     core.playlistImporters.register('mf-import',{getTracks:method(async(input:any)=>{
       const value=await plugin.importMusicSheet(typeof input==='string'?input:input?.value||input?.url||'')
       return list(value)

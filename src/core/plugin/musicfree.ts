@@ -43,6 +43,11 @@ export function musicFreeIdentitySlug(meta: Pick<MusicFreeMetadata, 'file' | 'pl
   return musicFreeSlug(meta.file || meta.platform || '') ||
     'mf-' + fnv1a(`${meta.platform || ''}\u0000${meta.name || ''}\u0000${meta.author || ''}`)
 }
+function metadataBySourceName(sourceName?: string): MusicFreeMetadata | undefined {
+  const base = musicFreeBaseName(String(sourceName || '').split(/[?#]/)[0].split('/').pop() || '')
+  if (!base) return undefined
+  return Object.values(snapshots).find(item => item.file && musicFreeBaseName(item.file) === base)
+}
 export function musicFreeManifest(meta: MusicFreeMetadata): any {
   const slug = musicFreeIdentitySlug(meta)
   const config = Object.fromEntries((meta.userVariables || []).filter(item => typeof item.key === 'string').slice(0,80).map(item => [item.key, item.defaultValue ?? '']))
@@ -97,19 +102,22 @@ export function musicFreeMetadataFromName(sourceName?: string): MusicFreeMetadat
 }
 
 export async function adaptMusicFreeCode(code: string, known?: MusicFreeMetadata, sourceName?: string, versionHint?: string): Promise<string | null> {
-  let meta=known || staticMusicFreeMetadata(code) || musicFreeMetadataFromName(sourceName)
+  const exact = known || staticMusicFreeMetadata(code) || undefined
+  // Versionless/obfuscated files still match the pinned snapshot by platform
+  // name; that snapshot supplies userVariables and capability keys.
+  let meta = exact || metadataBySourceName(sourceName) || musicFreeMetadataFromName(sourceName)
   if(!meta)return null
   // The file name is the only trusted source of identity for versionless
   // upstream files. Keep the manifest id equal to the market catalog id even
   // when the plugin's platform string is Chinese or otherwise not slug-safe.
-  if (!meta.file && sourceName) {
+  if (sourceName) {
     const file = String(sourceName).split(/[?#]/)[0].split('/').pop() || ''
-    if (/\.js$/i.test(file)) meta = { ...meta, file }
+    if (/\.js$/i.test(file) && file !== meta.file) meta = { ...meta, file }
   }
   // Obfuscated exports cannot be read statically. The catalog version is the
   // same repository's signed-for-this-app metadata, so use it instead of the
   // filename fallback `1.0.0` (which would look like a downgrade).
-  if (versionHint && (!meta.version || meta.version === '1.0.0')) meta = { ...meta, version: versionHint }
+  if (versionHint && (!exact || !meta.version || meta.version === '1.0.0')) meta = { ...meta, version: versionHint }
   const manifest=musicFreeManifest(meta)
   if (!meta.file) manifest.id='musicfree.custom.'+(await sha256Hex(meta.platform+'\u0000'+(meta.author||''))).slice(0,32)
   return 'exports.manifest = '+JSON.stringify(manifest)+';\nexports.activate = function(core) { return ('+

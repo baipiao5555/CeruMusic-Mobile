@@ -37,6 +37,11 @@ import { confirmState, settleConfirm } from '../core/confirm'
 </template>
 
 <style scoped>
+/* The market/install sheet uses z-index 1100; confirmation must stay above it
+   so uninstall is never silently covered by an open market overlay. */
+.cf-mask {
+  z-index: 2000;
+}
 .cf-sheet {
   padding-bottom: calc(16px + var(--safe-bottom));
 }

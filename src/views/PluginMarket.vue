@@ -20,7 +20,7 @@ import { allProviders, applyPluginUpdate, comparePluginVersions, disablePlugin, 
   notify, type PluginDescriptor, type PluginUpdateCandidate, type ProviderHandle } from '@/core/plugin/manager'
 
 type Dialog = 'fetch' | 'import' | 'detail' | 'install' | 'sources' | 'source' | 'config' | 'repo' | 'scene' | 'health' | 'platform' | 'plugin'
-type Pending = { code: string; manifest: any; sourceUrl?: string; origin: 'market' | 'url' | 'file'; item?: CatalogItem; update?: PluginUpdateCandidate }
+type Pending = { code: string; manifest: any; sourceUrl?: string; origin: 'market' | 'url' | 'file'; item?: CatalogItem; update?: PluginUpdateCandidate; existing?: PluginDescriptor }
 const router = useRouter(), route = useRoute()
 const installedView = ref<'platforms'|'plugins'>('platforms')
 const pluginFormat=ref<'ceru'|'musicfree'|'all'>('ceru')
@@ -161,7 +161,7 @@ async function managePlugin(plugin:PluginDescriptor):Promise<void> {
   document.querySelector<HTMLElement>(`[data-plugin-id="${CSS.escape(plugin.manifestId)}"]`)?.scrollIntoView({block:'center'})
 }
 const sceneItems = computed(() => marketItems.value.filter(p => p.category === scene.value))
-const pendingExisting = computed(() => installed.value.find(p => p.manifestId === pending.value?.manifest.id))
+const pendingExisting = computed(() => pending.value?.existing)
 const permissions = computed(() => Array.isArray(pending.value?.manifest.permissions) ? pending.value!.manifest.permissions : [])
 const pendingPlatforms = computed(() => pending.value?.manifest.contributes?.providers || [])
 
@@ -287,7 +287,7 @@ async function prepare(raw: string, origin: Pending['origin'], sourceUrl?: strin
   const existing = installed.value.find(p => p.manifestId === manifest.id)
   if (existing && comparePluginVersions(manifest.version, existing.version) < 0) throw new Error('文件版本低于当前版本；不直接降级，请使用恢复上一版')
   if (epoch !== sequence) return
-  pending.value = { code, manifest, sourceUrl, origin, item }; accepted.value = false; dialog.value = 'install'
+  pending.value = { code, manifest, sourceUrl, origin, item, existing }; accepted.value = false; dialog.value = 'install'
 }
 async function download(origin: 'market' | 'url', url: string, item?: CatalogItem, format: ImportFormat = importFormat.value, version?: string): Promise<void> {
   if (busy.value) return
@@ -357,6 +357,7 @@ async function toggle(plugin: PluginDescriptor): Promise<void> {
   catch (e: any) { error.value = e.message || '插件加载失败' } finally { busy.value = '' }
 }
 async function uninstall(plugin: PluginDescriptor): Promise<void> {
+  if (busy.value === 'install') { error.value = '安装尚未完成，请稍后再卸载'; return }
   if (dialog.value) close()
   if (!(await confirmAction({ title: `卸载「${plugin.name}」？`, body: '会移除该插件、配置与关联登录状态；不删除你的本机歌曲、收藏或歌单。', confirmText: '卸载', danger: true }))) return
   busy.value = plugin.pluginId
@@ -368,7 +369,7 @@ async function checkOne(plugin: PluginDescriptor): Promise<void> {
     const result = await previewPluginUpdate(plugin.pluginId)
     candidates.value = candidates.value.filter(x => x.pluginId !== plugin.pluginId)
     if (result.versionOrder >= 0 && result.contentChanged) {
-      candidates.value.push(result); pending.value = { code: result.code, manifest: result.manifest, origin: plugin.installOrigin === 'market' ? 'market' : plugin.sourceUrl ? 'url' : 'file', sourceUrl: plugin.sourceUrl, update: result }
+    candidates.value.push(result); pending.value = { code: result.code, manifest: result.manifest, origin: plugin.installOrigin === 'market' ? 'market' : plugin.sourceUrl ? 'url' : 'file', sourceUrl: plugin.sourceUrl, update: result, existing: plugin }
       accepted.value = false; dialog.value = 'install'
     } else info.value = result.versionOrder < 0 ? '远端版本比本机旧，未降级' : `${plugin.name} 已是当前版本`
   } catch (e: any) { error.value = e.message || '检查失败' } finally { busy.value = '' }
@@ -387,7 +388,7 @@ async function checkAll(): Promise<void> {
 }
 function showUpdate(candidate: PluginUpdateCandidate): void {
   const p = installed.value.find(x => x.pluginId === candidate.pluginId)
-  pending.value = { code: candidate.code, manifest: candidate.manifest, origin: p?.installOrigin === 'market' ? 'market' : 'url', sourceUrl: p?.sourceUrl, update: candidate }
+    pending.value = { code: candidate.code, manifest: candidate.manifest, origin: p?.installOrigin === 'market' ? 'market' : 'url', sourceUrl: p?.sourceUrl, update: candidate, existing: p }
   accepted.value = false; open('install')
 }
 async function restore(plugin: PluginDescriptor): Promise<void> {

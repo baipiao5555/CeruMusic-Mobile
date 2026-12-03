@@ -140,11 +140,30 @@ ${runtime[0]}
   };
   var bridge = Object.freeze({ postMessage: function (message) { send(message); } });
   globalThis.parent = bridge;
-  // LX plugins commonly choose window whenever it exists, then use timers,
-  // crypto and storage from it. A partial window shim made those plugins fail
-  // before send("inited"). Keep window === the worker global and only replace
-  // parent with the constrained bridge.
-  globalThis.window = globalThis;
+  var windowShim = {
+    addEventListener: function (type, listener) {
+      listen(type, type === "message"
+        ? function (event) { listener({ source: bridge, data: event.data }); }
+        : listener);
+    }
+  };
+  // Keep window distinct from the Worker global (the runtime bootstrap treats
+  // a real window as a browser and breaks), but forward missing properties so
+  // LX plugins can still use window.setInterval/crypto/fetch/Buffer.
+  globalThis.window = typeof Proxy === "function" ? new Proxy(windowShim, {
+    get: function (target, prop) {
+      if (prop in target) return target[prop];
+      return globalThis[prop];
+    },
+    set: function (target, prop, value) {
+      target[prop] = value;
+      try { globalThis[prop] = value; } catch (e) {}
+      return true;
+    },
+    has: function (target, prop) {
+      return prop in target || prop in globalThis;
+    }
+  }) : windowShim;
 })();
 ${nodeGlobalsBootstrap}
 ${runtime[1]}

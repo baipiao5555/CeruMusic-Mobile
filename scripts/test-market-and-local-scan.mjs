@@ -29,6 +29,7 @@ try{
   if(url.startsWith(base)||!/^https?:/.test(url))return route.continue()
   if(url.startsWith('https://raw.githubusercontent.com/hebijunge/musicfree-plugins/master/')){
    const rel=url.split('/master/')[1]
+   if(rel==='lx-list.json')return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({plugins:[{name:'五源合一',author:'研发1号',version:'1.6.4',url:'https://raw.githubusercontent.com/hebijunge/musicfree-plugins/master/plugins/lx.plugin.js'}]})})
    const file=rel==='ceru-list.json'?path.join(out,'ceru-list.json'):rel.startsWith('ceru-plugins/')?path.join(out,'catalog-raw',rel.split('/').pop()):path.join(out,'five-source-lx.js')
    return route.fulfill({status:200,contentType:rel.endsWith('.json')?'application/json':'text/javascript',body:fs.readFileSync(file)})
   }
@@ -48,7 +49,7 @@ try{
  assert.equal(await page.locator('.installed-card[data-plugin-id="ceru.qq"]').count(),1)
  pass('actual repository QQ file normalized, permission-gated, persisted and activated by real sandbox SDK')
  await page.locator('.appbar').getByRole('button',{name:'返回',exact:true}).click()
- await page.locator('.catalog-card').filter({hasText:'LX 五源合一'}).getByRole('button',{name:'获取',exact:true}).click()
+ await page.locator('.catalog-card').filter({hasText:'五源合一'}).getByRole('button',{name:'获取',exact:true}).click()
  await page.getByRole('checkbox',{name:'确认插件来源与权限'}).check();await page.getByRole('button',{name:'安装并启用',exact:true}).click();await page.locator('.market-panel').waitFor({state:'hidden',timeout:30000})
  await page.waitForFunction(async()=>{const m=await import('/src/core/plugin/manager.ts');return m.pluginState.plugins.some(p=>p.format==='lx'&&p.running)},{timeout:20000})
  const lx=await manager(async()=>{const m=await import('/src/core/plugin/manager.ts');const p=m.pluginState.plugins.find(p=>p.format==='lx');return {id:p.manifestId,providers:p.providers.length,running:p.running}})

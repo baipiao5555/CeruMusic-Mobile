@@ -33,18 +33,55 @@ export async function installMusicFreeAdapter(core: any, source: string, manifes
   if(String(plugin.version||'')!==manifest.version)throw new Error('MusicFree 文件版本与目录不一致')
   variables={...Object.fromEntries((plugin.userVariables||[]).map((v:any)=>[v.key,v.defaultValue??''])),...variables}
   const providerId=manifest.contributes.providers[0].id
+  const declaredQualities=Array.isArray(plugin.supportedQualities)&&plugin.supportedQualities.length
+    ? plugin.supportedQualities
+    : (Array.isArray(metadata.supportedQualities)?metadata.supportedQualities:[])
   const title=(v:any)=>String(v?.title||v?.name||v?.songname||'未命名')
+  /**
+   * Playlists imported from LX/ceru files or restored from a portable library
+   * only carry a provider id and LX-shaped metadata. Rebuild the MusicFree
+   * song item instead of calling getMediaSource(undefined), which upstream
+   * plugins report as a misleading 500/no URL error.
+   */
+  const resourceItem=(resource:any)=>{
+    const direct=resource?.data?.musicfree
+    if(direct&&typeof direct==='object')return direct
+    const lx=resource?.data?.lxMusicInfo||resource?.data?.musicInfo
+    const hydration=resource?.data?.hydration
+    const seed:any={...(lx&&typeof lx==='object'?lx:{}),...(hydration&&typeof hydration==='object'?{
+      name:hydration.title,artist:hydration.artist,album:hydration.album,durationMs:hydration.durationMs,artwork:hydration.artwork
+    }: {})}
+    const id=seed.id??seed.songmid??seed.songId??resource?.id
+    if(id==null&&!seed.name&&!seed.songmid)return undefined
+    return {...seed,id,platform:seed.platform||seed.source||providerId,...(seed.artist==null&&seed.singer!=null?{artist:seed.singer}:{})}
+  }
+  const hasProviderIdentity=(item:any)=>Boolean(item&&(
+    item.songmid!=null||item.songMid!=null||item.songId!=null||item.hash!=null||item.bvid!=null||item.musicid!=null
+  ))
+  const searchItem=async(item:any)=>{
+    if(typeof plugin.search!=='function')return undefined
+    const query=[item?.name||item?.title,typeof item?.artist==='string'?item.artist:''].filter(Boolean).join(' ').trim()
+    if(!query)return undefined
+    try{
+      const value=await plugin.search(query,1,'music')
+      const data=Array.isArray(value)?value:value?.data??value?.musicList??[]
+      if(!Array.isArray(data))return undefined
+      const identity=String(item?.id??'')
+      return data.find((entry:any)=>String(entry?.id??entry?.songmid??entry?.hash??'')===identity)||data[0]
+    }catch{return undefined}
+  }
   const identity=(kind:string,v:any)=>{
     const keys=kind==='track'&&Array.isArray(metadata.primaryKey)?metadata.primaryKey:[]
     if(keys.length&&keys.every((key:string)=>v[key]!=null))return keys.length===1?String(v[keys[0]]):JSON.stringify(keys.map((key:string)=>v[key]))
     return String(v?.id??v?.hash??v?.songmid??v?.topId??'')
   }
-  const ref=(kind:string,v:any)=>({providerId,kind,id:identity(kind,v),pluginId:core.plugin.id,...(kind==='track'?{scope:'provider'}:{}),data:{musicfree:v}})
+  const ref=(kind:string,v:any)=>({providerId,kind,id:identity(kind,v),pluginId:core.plugin.id,...(kind==='track'?{scope:'provider'}:{}),
+    data:{musicfree:kind==='playlist'&&v&&v.platform==null?{...v,platform:providerId}:v}})
   const track=(v:any)=>({
     ref:ref('track',v), title:title(v),capabilities:typeof plugin.getMediaSource==='function'?['play']:[],
     metadata:{artists:Array.isArray(v.artist)?v.artist:[String(v.artist||v.singer||'未知歌手')],album:{title:String(v.album?.title||v.album||'')},
       durationMs:Number(v.durationMs)||Math.round((Number(v.duration)||0)*1000),artworkUrl:String(v.artwork||v.cover||v.pic||''),
-      qualities:manifest.contributes.providers[0].qualities}
+      qualities:declaredQualities.length?declaredQualities:manifest.contributes.providers[0].qualities}
   })
   const list=(result:any,page=1)=>{
     const data=Array.isArray(result)?result:result?.data??result?.musicList??[]
@@ -56,19 +93,25 @@ export async function installMusicFreeAdapter(core: any, source: string, manifes
   if(typeof plugin.search==='function')implementations.tracks.search=method(async(request:any)=>list(await plugin.search(String(request.query||''),Number(request.cursor)||1,'music')))
   if(typeof plugin.getMediaSource==='function')implementations.tracks.resolve=method(async(resource:any,quality:string)=>{
     const map:any={'128k':'low','192k':'standard','320k':'standard','flac':'high','flac24bit':'super'}
-    const tier=metadata.supportedQualities?.length?quality:map[quality]||quality
-    const value=await plugin.getMediaSource(resource.data?.musicfree,tier)
+    const requested=String(quality||'')
+    // Use the runtime plugin's own quality names. Snapshot metadata can be
+    // older than the downloaded file and must not decide how the tier is called.
+    const tier=declaredQualities.includes(requested)||!map[requested]?requested:map[requested]
+    let item=resourceItem(resource)
+    if(!item)throw new Error('歌曲缺少音源标识，请回到原音源重新搜索后播放')
+    if(!resource?.data?.musicfree&&!hasProviderIdentity(item))item=(await searchItem(item))||item
+    const value=await plugin.getMediaSource(item,tier)
     const url=typeof value==='string'?value:value?.url
     return url?{ok:true,url,requestHeaders:value?.headers||value?.requestHeaders||{}}:{ok:false,error:{message:'该音质没有返回可播放地址'}}
   })
   implementations.tracks.artwork=method(async(resource:any)=>{
-    const original=resource.data?.musicfree||{}
+    const original=resourceItem(resource)||{}
     if(original.artwork)return original.artwork
     if(typeof plugin.getMusicInfo==='function')return (await plugin.getMusicInfo(original))?.artwork||''
     return ''
   })
   if(typeof plugin.getLyric==='function')implementations.tracks.lyrics=method(async(resource:any)=>{
-    const value=await plugin.getLyric(resource.data?.musicfree)
+    const value=await plugin.getLyric(resourceItem(resource))
     const parsed=parseLyrics({lyric:typeof value==='string'?value:value?.rawLrc||value?.lyric||'',tlyric:value?.translation||value?.tlyric||''})
     return {format:'crlyric',version:1,track:resource,offsetMs:0,...parsed}
   })

@@ -42,13 +42,36 @@ export async function resolveTrackSource(track: Track, requestedQuality = '', si
   for (const quality of trackQualityCandidates(track, requestedQuality)) {
     signal?.throwIfAborted()
     try {
-      const result = await invokeProvider(provider, 'tracks.resolve', [track.ref, quality], signal)
+      const result = await invokeProvider(provider, 'tracks.resolve', [hydratedRef(track), quality], signal)
       signal?.throwIfAborted()
       if (!result?.ok || typeof result.url !== 'string' || !result.url) throw new Error(result?.error?.message || '无法获取播放地址')
       return { url: result.url, headers: result.requestHeaders, quality }
     } catch (error) { signal?.throwIfAborted(); failure = error }
   }
   throw failure || new Error('没有可用的音质')
+}
+
+/**
+ * Portable/imported tracks may not retain private plugin payloads. Give the
+ * plugin adapter enough display metadata to rebuild the provider item instead
+ * of receiving an empty object and failing with an upstream 500.
+ */
+function hydratedRef(track: Track): any {
+  const data = (track.ref as any)?.data
+  if (data?.musicfree && typeof data.musicfree === 'object') return track.ref
+  return {
+    ...track.ref,
+    data: {
+      ...(data && typeof data === 'object' ? data : {}),
+      hydration: {
+        title: track.title,
+        artist: track.artist,
+        album: track.album,
+        durationMs: track.durationMs,
+        artwork: track.artwork
+      }
+    }
+  }
 }
 export async function playableSource(track: Track, requestedQuality = '', signal?: AbortSignal): Promise<TrackSource> {
   const source = await resolveTrackSource(track, requestedQuality, signal)

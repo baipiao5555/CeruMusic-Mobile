@@ -10,7 +10,7 @@ let reply=seed,quota=false,stored=null
 globalThis.localStorage={getItem:()=>null,setItem:(_k,v)=>{if(quota)throw new Error('QA quota');stored=v}}
 function load(file,mocks){const code=ts.transpileModule(fs.readFileSync(path.join(root,file),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;const exports={};new Function('require','exports',code)(name=>{if(!(name in mocks))throw new Error('unmocked '+name);return mocks[name]},exports);return exports}
 const catalog=load('src/core/plugin/catalog.ts',{vue:{reactive:v=>v},'./distribution':{distributionState:{line:'github'},selectCatalogLine:()=>{},repositoryUrl:(p,line)=>'https://raw.githubusercontent.com/hebijunge/musicfree-plugins/master/'+p,requestRepository:async()=>({status:200,body:reply})},'./catalogSeed':{initialCatalog:seed}})
-assert.equal(catalog.parseCatalog(seed).length,51)
+assert.equal(catalog.parseCatalog(seed).length,50)
 assert.throws(()=>catalog.parseCatalog({plugins:[{...seed.plugins[0],file:'../secret.ceru.js'}]}),/有效/)
 assert.throws(()=>catalog.parseCatalog({plugins:[seed.plugins[0],seed.plugins[0]]}),/有效/)
 await catalog.refreshCatalog(true)
@@ -24,10 +24,12 @@ const knownRaw='var knownPlugin = true;\nexports.activate = function(){ return k
 const knownHash=crypto.createHash('sha256').update(knownRaw).digest('hex')
 let adapted=0
 const compat=load('src/core/plugin/compat.ts',{
-  '../storage/idb':{sha256Hex:async s=>crypto.createHash('sha256').update(s).digest('hex')},
-  './catalogManifests':{knownCatalogManifests:{[knownHash]:{manifestVersion:2,id:'ceru.known',name:'Known',version:'1.0.0',permissions:[]}}},
-  './musicfree':{musicFreeSnapshots:{},adaptMusicFreeCode:async(_code,_known,sourceName)=>{if(!sourceName)return null;adapted++;return 'musicfree-adapted'}},
-  './lx':{inspectLxPlugin:()=>null}
+  './formats':{preparePluginSource:async(input,options={})=>{
+    if(input===knownRaw)return 'exports.manifest = {"id":"ceru.known"};\nexports.activate = function(core) { return core };\n'
+    if(/\bexports\s*\.\s*manifest\s*=/.test(input))return input
+    if(options.sourceName){adapted++;return 'musicfree-adapted'}
+    return input
+  }}
 })
 const wrapped=await compat.normalizeKnownPluginCode(knownRaw)
 assert.match(wrapped,/^exports\.manifest = /)

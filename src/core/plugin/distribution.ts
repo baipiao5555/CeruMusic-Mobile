@@ -16,12 +16,29 @@ export function selectCatalogLine(line: CatalogLine): void {
   distributionState.line = line
 }
 export function repositoryUrl(path: string, line: CatalogLine): string {
-  if (!/^(ceru-list\.json|plugins\.json|ceru-plugins\/[\w.-]+\.ceru\.js|plugins\/[\w.-]+\.js)$/.test(path)) throw new Error('不支持的仓库文件路径')
+  if (!/^(ceru-list\.json|plugins\.json|lx-list\.json|ceru-plugins\/[\w.-]+\.ceru\.js|plugins\/[\w.-]+\.js)$/.test(path)) throw new Error('不支持的仓库文件路径')
   return repositoryLines.find(x => x.id === line)!.base + path
 }
 export function repositoryPath(url: string): string | null {
   for (const line of repositoryLines) if (url.startsWith(line.base)) {
     const path = url.slice(line.base.length)
+    try { repositoryUrl(path, line.id); return path } catch { return null }
+  }
+  return null
+}
+/**
+ * Some LX catalogs wrap the real file in a proxy such as
+ * `https://gh.padao.fun/https://raw.githubusercontent.com/...`. Resolve the
+ * embedded repository URL to the selected line so the normal fallback logic
+ * still applies; otherwise return null and keep the original URL.
+ */
+export function repositoryPathFromAnyUrl(url: string): string | null {
+  const direct = repositoryPath(url)
+  if (direct) return direct
+  for (const line of repositoryLines) {
+    const at = String(url || '').indexOf(line.base)
+    if (at < 0) continue
+    const path = String(url).slice(at + line.base.length).split(/[?#]/)[0]
     try { repositoryUrl(path, line.id); return path } catch { return null }
   }
   return null

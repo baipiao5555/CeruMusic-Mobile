@@ -2,11 +2,19 @@ import { reactive } from 'vue'
 import { repositoryPath, repositoryUrl, requestRepository, type CatalogLine } from './distribution'
 import { distributionState } from './distribution'
 import seed from './musicfree-seed.json'
-import { musicFreeManifest, musicFreeSnapshots, musicFreeSlug } from './musicfree'
+import { musicFreeBaseName, musicFreeIdentitySlug, musicFreeManifest, musicFreeSnapshots, type MusicFreeMetadata } from './musicfree'
 import type { CatalogItem } from './catalog'
 
 const KEY='ceru.musicfree.catalog.v1'
-const metadataByFile=new Map(Object.values(musicFreeSnapshots).map(item=>[item.file,item]))
+const metadataByFile=new Map<string, MusicFreeMetadata>()
+for (const item of Object.values(musicFreeSnapshots)) {
+  if (!item.file) continue
+  metadataByFile.set(item.file, item)
+  metadataByFile.set(musicFreeBaseName(item.file), item)
+}
+export function musicFreeMetadataForFile(file: string) {
+  return metadataByFile.get(file) || metadataByFile.get(musicFreeBaseName(file))
+}
 export function parseMusicFreeCatalog(input:any,line:CatalogLine=distributionState.line):CatalogItem[]{
   if(!Array.isArray(input?.plugins)||input.plugins.length>1000)throw new Error('MusicFree 订阅目录格式不正确')
   const seen=new Set<string>()
@@ -14,10 +22,13 @@ export function parseMusicFreeCatalog(input:any,line:CatalogLine=distributionSta
     if(typeof item?.name!=='string'||!item.name||typeof item.url!=='string'||typeof item.version!=='string')throw new Error('MusicFree 条目缺少名称、版本或链接')
     const path=repositoryPath(item.url)
     if(!path?.startsWith('plugins/')||!/^plugins\/[a-zA-Z0-9_.-]+\.js$/.test(path))throw new Error('MusicFree 链接不属于指定音源仓库')
-    const file=path.split('/').pop()!,meta=metadataByFile.get(file),id='musicfree.hebijunge.'+musicFreeSlug(file)
+    const file=path.split('/').pop()!,meta=musicFreeMetadataForFile(file)
+    // Versionless files are now the norm. Derive the same id the runtime will
+    // derive from the downloaded file instead of the old `.plugin` suffix.
+    const id='musicfree.hebijunge.'+musicFreeIdentitySlug(meta || { file, platform: musicFreeBaseName(file), name: item.name, author: String(item.author || '') })
     if(seen.has(id))throw new Error('MusicFree 目录存在重复音源 ID')
     seen.add(id)
-    const common=['qq','kuwo','kugou','netease','migu','qishui','bilibili'].includes(meta?.platform||musicFreeSlug(file))
+    const common=['qq','kuwo','kugou','netease','migu','qishui','bilibili'].includes(String(meta?.platform || musicFreeBaseName(file)).toLowerCase())
     const category=common?'常用音乐':/dj|mix|dianyinge|edm/.test(file)?'DJ电音':/ting|radio|fm|missevan|xiangsheng|fanqie|lrts|cctv/.test(file)?'听书电台':'其他'
     return {key:id,manifestId:id,name:item.name,version:item.version,author:meta?.author||'',description:meta?.description||'MusicFree 插件，安装后按实际接口提供能力',format:'musicfree',category,url:repositoryUrl(path,line)}
   })
@@ -38,6 +49,11 @@ export async function refreshMusicFreeCatalog(force=false,line:CatalogLine=distr
   finally{musicFreeCatalogState.loading=false}
 }
 export function musicFreeCatalogManifest(item:CatalogItem):any|undefined{
-  const file=repositoryPath(item.url)?.split('/').pop(),meta=file?metadataByFile.get(file):undefined
-  return meta?musicFreeManifest(meta):undefined
+  const file=repositoryPath(item.url)?.split('/').pop(),meta=file?musicFreeMetadataForFile(file):undefined
+  if(!meta)return undefined
+  const manifest=musicFreeManifest(meta)
+  // The subscription catalog is refreshed together with the file and carries
+  // the real version for obfuscated exports that cannot be read statically.
+  if(item.version)manifest.version=item.version
+  return manifest
 }

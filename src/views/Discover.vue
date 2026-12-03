@@ -18,6 +18,7 @@ import {
 } from '@/core/playback/player'
 import { libraryState } from '@/core/library'
 import { openSearch } from '@/core/searchEntry'
+import { retainResource } from '@/core/resourceNavigation'
 import { usePullToRefresh } from '@/core/ui/pullToRefresh'
 
 const router = useRouter()
@@ -221,16 +222,11 @@ function selectCategory(index: number): void {
 }
 
 function openChart(chart: any): void {
+  if (!selected.value) return
+  const token = retainResource(selected.value, chart, artworkOf(chart))
   router.push({
     path: '/browse',
-    query: {
-      provider: chart.ref.providerId,
-      plugin: selected.value?.pluginId,
-      kind: chart.ref.kind,
-      id: chart.ref.id,
-      title: chart.title,
-      artwork: artworkOf(chart)
-    }
+    query: { resource: token }
   })
 }
 

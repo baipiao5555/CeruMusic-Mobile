@@ -7,7 +7,7 @@ import SongRow from '@/components/SongRow.vue'
 import { allProviders, invokeProvider, pluginState, selectProvider, type ProviderHandle } from '@/core/plugin/manager'
 import { playTracks, toTrack, type Track } from '@/core/playback/player'
 import { rememberTracks } from '@/core/search'
-import { resourceContext } from '@/core/resourceNavigation'
+import { resourceContext, retainResource } from '@/core/resourceNavigation'
 import { openSearch } from '@/core/searchEntry'
 import { usePullToRefresh } from '@/core/ui/pullToRefresh'
 
@@ -24,13 +24,13 @@ const artwork = computed(() => context.value?.artwork || String(route.query.artw
 const catalogMode = computed(() => !id.value && !contextExpired.value)
 const provider = computed(() => {
   const ownerId = context.value?.pluginId || String(route.query.plugin ?? '')
-  const match = (ownerId ? allProviders(true) : providers.value).find(item => item.providerId === providerId.value && (!ownerId || item.pluginId === ownerId))
+  const match = (ownerId ? allProviders(true) : providers.value).find(item => item.providerId === providerId.value && (!ownerId || item.pluginId === ownerId || item.manifestId === ownerId))
   return match ?? (!route.query.provider && !ownerId ? providers.value[0] : undefined)
 })
 const providerKey = computed(() => provider.value ? `${provider.value.pluginId}:${provider.value.providerId}` : '')
 const providerName = computed(() => provider.value?.name ?? '音源未启用')
 const kindLabel = computed(() => kind.value === 'playlist' ? '歌单' : kind.value === 'chart' ? '榜单' : '内容')
-const resourceRef = computed(() => context.value?.ref || ({ providerId: provider.value?.providerId || providerId.value, kind: kind.value, id: id.value, pluginId: provider.value?.manifestId ?? '' }))
+const resourceRef = computed(() => context.value?.ref || ({ providerId: provider.value?.providerId || providerId.value, kind: kind.value, id: id.value, pluginId: provider.value?.pluginId ?? '' }))
 const tracks = ref<Track[]>([])
 const loading = ref(true)
 const error = ref('')
@@ -70,7 +70,11 @@ function choose(owner: ProviderHandle): void {
 }
 function openItem(item: any): void {
   if (!item.ref?.id || !provider.value) return
-  void router.push({ path: '/browse', query: { provider: item.ref.providerId || provider.value.providerId, plugin: provider.value.pluginId, kind: item.ref.kind, id: item.ref.id, title: item.title, artwork: artworkOf(item) } })
+  // MusicFree/LX adapters carry private per-item data in `ref.data` (playlist
+  // platform, song identity, request keys). A URL query only keeps strings, so
+  // retain the whole ref and pass an opaque token instead of rebuilding it.
+  const token = retainResource(provider.value, item, artworkOf(item))
+  void router.push({ path: '/browse', query: { resource: token } })
 }
 
 async function loadCatalog(refresh = false): Promise<void> {

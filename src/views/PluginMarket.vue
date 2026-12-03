@@ -12,6 +12,8 @@ import { settingsState, updateSettings } from '@/core/settings'
 import { catalogCategories, catalogState, reconcileCatalogVersion, refreshCatalog, type CatalogItem } from '@/core/plugin/catalog'
 import { usePullToRefresh } from '@/core/ui/pullToRefresh'
 import { musicFreeCatalogState, refreshMusicFreeCatalog, musicFreeCatalogManifest } from '@/core/plugin/musicfree-catalog'
+import { lxCatalogState, refreshLxCatalog } from '@/core/plugin/lx-catalog-list'
+import type { ImportFormat } from '@/core/plugin/formats'
 import { allProviders, applyPluginUpdate, comparePluginVersions, disablePlugin, enablePlugin, fetchPluginCode, getPluginConfig,
   inspectPlugin, installPlugin, pluginState, preparePluginCode, previewPluginUpdate, removePlugin,
   restorePluginPrevious, savePluginConfig, selectProvider, preferProvider, searchProviders, setSearchSources, setPluginUpdateUrl,
@@ -22,9 +24,18 @@ type Pending = { code: string; manifest: any; sourceUrl?: string; origin: 'marke
 const router = useRouter(), route = useRoute()
 const installedView = ref<'platforms'|'plugins'>('platforms')
 const pluginFormat=ref<'ceru'|'musicfree'|'all'>('ceru')
-const marketItems=computed(()=>pluginFormat.value==='musicfree'?musicFreeCatalogState.items:pluginFormat.value==='all'?[...catalogState.items,...musicFreeCatalogState.items]:catalogState.items)
+const importFormat=ref<ImportFormat>('auto')
+const marketItems=computed(()=>pluginFormat.value==='musicfree'
+  ? musicFreeCatalogState.items
+  : pluginFormat.value==='all'
+    ? [...catalogState.items,...lxCatalogState.items,...musicFreeCatalogState.items]
+    : [...catalogState.items,...lxCatalogState.items])
 function formatName(format?:string):string{return format==='musicfree'?'MusicFree':format==='lx'?'LX':'Ceru v2'}
-async function refreshMarket(force=false):Promise<void>{if(pluginFormat.value==='musicfree')await refreshMusicFreeCatalog(force,catalogState.line);else if(pluginFormat.value==='all')await Promise.all([refreshCatalog(force),refreshMusicFreeCatalog(force,catalogState.line)]);else await refreshCatalog(force)}
+async function refreshMarket(force=false):Promise<void>{
+  if(pluginFormat.value==='musicfree')await refreshMusicFreeCatalog(force,catalogState.line)
+  else if(pluginFormat.value==='all')await Promise.all([refreshCatalog(force),refreshLxCatalog(force,catalogState.line),refreshMusicFreeCatalog(force,catalogState.line)])
+  else await Promise.all([refreshCatalog(force),refreshLxCatalog(force,catalogState.line)])
+}
 const tab = ref<'discover' | 'installed' | 'updates'>('discover'), search = ref(''), category = ref('常用音乐')
 const dialog = ref<Dialog | null>(null), panel = ref<HTMLElement>(), fileInput = ref<HTMLInputElement>()
 const busy = ref(''), error = ref(''), info = ref(''), inputUrl = ref(''), allowHttp = ref(false), accepted = ref(false)
@@ -49,6 +60,19 @@ function parseSubscription(code: string): { desc: string; plugins: SubscriptionP
       .map((p: any) => ({ name: String(p.name || 'MusicFree 音源').slice(0, 80), url: p.url, version: p.version ? String(p.version).slice(0, 40) : '' }))
     return valid.length ? { desc: String(json.desc || json.name || 'MusicFree 订阅').slice(0, 200), plugins: valid } : null
   } catch { return null }
+}
+function startSubscription(subscription: { desc: string; plugins: SubscriptionPlugin[] }): void {
+  subscriptionUrls.clear()
+  subscription.plugins.forEach(plugin => subscriptionUrls.add(plugin.url))
+  batch.value = subscription.plugins.map((plugin, index) => ({
+    key: `subscription:${index}:${plugin.url}`, name: plugin.name, version: plugin.version || '', author: '在线订阅',
+    description: '', format: 'musicfree' as const, category: '订阅', url: plugin.url, manifestId: ''
+  } as CatalogItem))
+  batchResults.value = []
+  batchRunning.value = true
+  info.value = `${subscription.desc} · 共 ${subscription.plugins.length} 个音源，将逐个获取并确认权限`
+  busy.value = ''
+  setTimeout(() => { void nextBatch() }, 0)
 }
 let previousOverflow = ''
 let sequence = 0, focusBefore: HTMLElement | null = null
@@ -194,7 +218,12 @@ function originName(plugin: PluginDescriptor): string {
     plugin.installOrigin === 'url' ? 'URL 导入' : plugin.sourceUrl ? 'URL 导入（历史）' : '历史来源未记录'
 }
 function statusName(plugin: PluginDescriptor): string { return plugin.loadError ? '加载失败' : plugin.running ? '已启用' : '已停用' }
-function open(type: Dialog): void { if (busy.value === 'install') return; error.value = ''; dialog.value = type }
+function open(type: Dialog): void {
+  if (busy.value === 'install') return
+  if (type === 'import') importFormat.value = 'auto'
+  error.value = ''
+  dialog.value = type
+}
 function close(): void {
   if (busy.value === 'install') return
   if (batchRunning.value) {
@@ -226,14 +255,24 @@ function applySource(): void {
   catch(e: any) { error.value = e.message; return }
   info.value = `已选择 ${chosen.length} 个搜索来源；不改变首页来源或当前播放。`; close()
 }
-async function prepare(raw: string, origin: Pending['origin'], sourceUrl?: string, item?: CatalogItem, epoch = sequence, sourceName?: string): Promise<void> {
-  const code = await preparePluginCode(raw, sourceName || sourceUrl)
+async function prepare(raw: string, origin: Pending['origin'], sourceUrl?: string, item?: CatalogItem, epoch = sequence, sourceName?: string, format: ImportFormat = 'auto', prepared = false, version?: string): Promise<void> {
+  const code = prepared ? raw : await preparePluginCode(raw, sourceName || sourceUrl, format, version)
   let manifest: any
-  try { manifest = inspectPlugin(code) } catch (e: any) {
+  try { manifest = inspectPlugin(code, prepared ? 'auto' : format) } catch (e: any) {
     if (item?.format === 'ceru' && /Expected exports\.manifest/.test(e.message || '')) throw new Error('这个仓库文件采用未匹配的混淆声明，已安全停止；请规范导出声明或更新本版兼容数据')
-    throw new Error('无法识别插件文件；仅支持澜音 v2 或 LX：' + (e.message || '格式不兼容'))
+    throw new Error('无法识别插件文件；仅支持澜音 v2、洛雪 LX 或 MusicFree：' + (e.message || '格式不兼容'))
   }
-  if (item && manifest.id !== item.manifestId) throw new Error('目录和文件 ID 不一致，请刷新目录后重试')
+  if (item && manifest.id !== item.manifestId) {
+    // The old versionless-file catalog derived `qq-source.plugin` while the
+    // file declared `qq`. Accept only the same MusicFree family and update the
+    // in-memory catalog card instead of failing the download forever.
+    if (item.format === 'musicfree' && manifest.id.startsWith('musicfree.') && item.manifestId.startsWith('musicfree.')) {
+      item.manifestId = manifest.id
+      item.key = manifest.id
+    } else {
+      throw new Error(`目录和文件 ID 不一致（目录 ${item.manifestId}，文件 ${manifest.id}），请刷新目录后重试`)
+    }
+  }
   if (item && item.format !== 'lx' && manifest.version !== item.version) {
     let order = 0
     try {
@@ -250,7 +289,7 @@ async function prepare(raw: string, origin: Pending['origin'], sourceUrl?: strin
   if (epoch !== sequence) return
   pending.value = { code, manifest, sourceUrl, origin, item }; accepted.value = false; dialog.value = 'install'
 }
-async function download(origin: 'market' | 'url', url: string, item?: CatalogItem): Promise<void> {
+async function download(origin: 'market' | 'url', url: string, item?: CatalogItem, format: ImportFormat = importFormat.value, version?: string): Promise<void> {
   if (busy.value) return
   const id = ++sequence
   downloadController?.abort(); downloadController = new AbortController()
@@ -258,30 +297,20 @@ async function download(origin: 'market' | 'url', url: string, item?: CatalogIte
   fetchingName.value = item?.name || '在线音源'; fetchMessage.value = '正在连接下载线路…'
   pending.value = null; error.value = ''; dialog.value = 'fetch'; busy.value = 'fetch'
   try {
-    const code = await fetchPluginCode(url, { signal: downloadController.signal, onAttempt: value => { if (id === sequence) fetchMessage.value = value } })
+    const code = await fetchPluginCode(url, { signal: downloadController.signal, onAttempt: value => { if (id === sequence) fetchMessage.value = value }, format, raw: true, version })
     if (id === sequence) {
-      const subscription = origin === 'url' ? parseSubscription(code) : null
+      const subscription = origin === 'url' && (format === 'auto' || format === 'musicfree') ? parseSubscription(code) : null
       if (subscription) {
-        subscriptionUrls.clear()
-        subscription.plugins.forEach(plugin => subscriptionUrls.add(plugin.url))
-        batch.value = subscription.plugins.map((plugin, index) => ({
-          key: `subscription:${index}:${plugin.url}`, name: plugin.name, version: plugin.version || '', author: '在线订阅',
-          description: '', format: 'musicfree' as const, category: '订阅', url: plugin.url, manifestId: ''
-        } as CatalogItem))
-        batchResults.value = []
-        batchRunning.value = true
-        info.value = `${subscription.desc} · 共 ${subscription.plugins.length} 个音源，将逐个获取并确认权限`
-        busy.value = ''
-        setTimeout(() => { void nextBatch() }, 0)
+        startSubscription(subscription)
         return
       }
       fetchMessage.value = '文件已获取，正在核对格式、版本与权限…'
-      await prepare(code, origin, url, item, id, url)
+      await prepare(code, origin, url, item, id, url, format, false, version)
     }
   } catch (e: any) { if (id === sequence) error.value = e.message || '获取失败，请重试或切换下载线路' }
   finally { if (id === sequence) { busy.value = ''; downloadController = null } }
 }
-async function getItem(item: CatalogItem): Promise<void> { await download('market', item.url, item) }
+async function getItem(item: CatalogItem): Promise<void> { await download('market', item.url, item, item.format, item.format === 'musicfree' ? item.version : undefined) }
 async function getUrl(): Promise<void> {
   const value = inputUrl.value.trim()
   if (!value) return
@@ -297,7 +326,12 @@ async function onFile(event: Event): Promise<void> {
   if (!file) return
   if (file.size > 16 * 1024 * 1024) { error.value = '插件文件超过 16 MiB'; return }
   const id = ++sequence; busy.value = 'file'; error.value = ''
-  try { const code = await file.text(); if (id === sequence) await prepare(code, 'file', undefined, undefined, id, file.name) }
+  try {
+    const code = await file.text()
+    const subscription = (importFormat.value === 'auto' || importFormat.value === 'musicfree') && /\.json$/i.test(file.name) ? parseSubscription(code) : null
+    if (subscription) { startSubscription(subscription); return }
+    if (id === sequence) await prepare(code, 'file', undefined, undefined, id, file.name, importFormat.value)
+  }
   catch (e: any) { if (id === sequence) error.value = e.message || '文件不是支持的插件格式' }
   finally { if (id === sequence) busy.value = '' }
 }
@@ -386,7 +420,7 @@ async function nextBatch(): Promise<void> {
   if (!item) { batchRunning.value = false; dialog.value = null; info.value = batchResults.value.map(p => `${p.name}：${p.status}`).join('；'); return }
   const subscription = subscriptionUrls.has(item.url)
   if (subscription) subscriptionUrls.delete(item.url)
-  if (subscription) await download('url', item.url)
+    if (subscription) await download('url', item.url, undefined, 'musicfree')
   else await getItem(item)
   if (!pending.value && error.value) {
     batchResults.value.push({ name: item.name, status: '获取失败，可重试' })
@@ -428,10 +462,12 @@ watch(dialog, async (value, previous) => {
   else { document.body.style.overflow = previousOverflow; if (focusBefore?.isConnected) focusBefore.focus() }
 })
 watch(()=>[route.path,route.query.tab,route.query.select],()=>{if(route.path==='/plugins')tab.value=route.query.tab==='updates'?'updates':route.query.tab==='installed'||route.query.select==='platforms'?'installed':'discover'},{immediate:true})
-onMounted(() => { void refreshCatalog(); document.addEventListener('keydown', onKey) })
+onMounted(() => { void refreshCatalog(); void refreshLxCatalog(); document.addEventListener('keydown', onKey) })
 const pull = usePullToRefresh(async () => {
   await refreshMarket(true)
-  const errors = [pluginFormat.value !== 'musicfree' && catalogState.error, pluginFormat.value !== 'ceru' && musicFreeCatalogState.error].filter(Boolean)
+  const errors = [pluginFormat.value !== 'musicfree' && catalogState.error,
+    pluginFormat.value !== 'musicfree' && lxCatalogState.error,
+    pluginFormat.value !== 'ceru' && musicFreeCatalogState.error].filter(Boolean)
   if (errors.length) throw new Error(errors.join('；'))
 })
 watch(pluginFormat,()=>void refreshMarket())
@@ -449,6 +485,7 @@ onUnmounted(() => { downloadController?.abort(); if (dialog.value) document.body
       <div v-if="tab!=='installed'" class="market-tabs" role="tablist"><button :class="{ active: tab === 'discover' }" @click="showMarketTab('discover')">发现</button><button @click="showMarketTab('installed')">已安装 {{ installed.length }}</button><button :class="{ active: tab === 'updates' }" @click="showMarketTab('updates')">更新 {{ candidates.length || '' }}</button></div>
       <template v-if="tab === 'discover'">
         <div class="installed-view-tabs" role="group" aria-label="音源格式"><button :class="{active:pluginFormat==='ceru'}" @click="pluginFormat='ceru'">澜音 / LX</button><button :class="{active:pluginFormat==='musicfree'}" @click="pluginFormat='musicfree'">MusicFree</button><button :class="{active:pluginFormat==='all'}" @click="pluginFormat='all'">全部格式</button></div>
+        <p v-if="pluginFormat!=='musicfree'&&lxCatalogState.error" class="notice error">{{ lxCatalogState.error }}</p>
         <p v-if="pluginFormat!=='ceru'&&musicFreeCatalogState.error" class="notice error">{{ musicFreeCatalogState.error }}</p>
 
         <div class="market-categories"><button v-for="c in [...catalogCategories, '全部']" :key="c" :class="{ active: category === c }" @click="category = c">{{ c }}</button></div>
@@ -508,7 +545,7 @@ onUnmounted(() => { downloadController?.abort(); if (dialog.value) document.body
         <div v-for="(message, id) in updateErrors" :key="id" class="notice error">{{ installed.find(p => p.pluginId === id)?.name }}：{{ message }}</div><div v-if="!candidates.length && !Object.keys(updateErrors).length" class="empty"><h3>{{ checkedUpdates ? '没有需要确认的新版本' : '还没有检查记录' }}</h3><p>没有更新地址的插件可在来源详情中绑定。</p></div>
       </template>
     </div>
-  </div><input ref="fileInput" type="file" accept=".js,.mjs,text/javascript,application/javascript" hidden @change="onFile" />
+  </div><input ref="fileInput" type="file" accept=".js,.mjs,.json,text/javascript,application/javascript,application/json" hidden @change="onFile" />
   <Teleport to="body"><Transition name="market-sheet"><div v-if="dialog" class="sheet-mask market-overlay" :class="{ 'market-full': dialog === 'detail' || dialog === 'sources', 'b-management-dialog':dialog==='platform'||dialog==='plugin' }" @click.self="close"><div class="scrim" @click="close" /><section ref="panel" class="market-panel" role="dialog" aria-modal="true" aria-label="音源市场弹层" tabindex="-1"><div class="market-dialog-head"><h2>{{ dialog==='platform'?(activePlatformGroup?.name+' · 选择来源'):dialog==='plugin'?(menuPlugin?.name||'插件信息'):dialog === 'fetch' ? (error ? '获取失败' : '获取音源') : dialog === 'import' ? '添加音源' : dialog === 'sources' ? '选择搜索来源' : dialog === 'install' ? (pending?.update ? '确认更新' : '确认安装') : dialog === 'config' ? '插件配置' : dialog === 'source' ? '插件来源' : dialog === 'repo' ? '仓库与更新设置' : dialog === 'scene' ? '选择场景音源' : dialog === 'health' ? '平台搜索检测' : '音源详情' }}</h2><button class="iconbtn quiet" aria-label="关闭" :disabled="busy === 'install'" @click="close"><Icon name="close" :size="18" /></button></div>
     <div v-if="error" class="notice error">{{ error }}</div>
     <template v-if="dialog==='platform'&&activePlatformGroup">
@@ -538,7 +575,20 @@ onUnmounted(() => { downloadController?.abort(); if (dialog.value) document.body
       <button class="btn btn-ghost btn-block mt10" @click="close">完成</button>
     </template>
     <template v-else-if="dialog === 'fetch'"><div class="fetch-state"><span class="market-monogram" :style="failedItem ? identity(failedItem.manifestId, fetchingName).style : {}">{{ failedItem ? identity(failedItem.manifestId, fetchingName).label : '↓' }}</span><h3>{{ fetchingName }}</h3><div v-if="busy" class="fetch-spinner" aria-label="下载进行中"></div><p role="status" aria-live="polite">{{ error ? '没有安装或替换任何音源。请重试或切换线路。' : fetchMessage }}</p></div><template v-if="!busy"><h4>下载线路</h4><CatalogLineChoices :value="catalogState.line" :lines="repositoryLines" @change="changeLine" /><button class="btn btn-primary btn-block" @click="retryDownload">重试获取</button></template><button class="btn btn-ghost btn-block mt10" @click="close">{{ busy ? '取消获取' : '返回市场' }}</button><p class="market-caption">优先使用仓库原始线路，连接失败会尝试仓库 Pages；CDN 仅在你主动选择后使用。</p></template>
-    <template v-else-if="dialog === 'import'"><p class="market-caption">URL 在线导入支持澜音、LX、MusicFree 插件文件直链，也支持 MusicFree 订阅 JSON（含 plugins 列表）。订阅会逐个获取并确认权限。</p><label class="market-field">插件文件地址<input v-model="inputUrl" inputmode="url" placeholder="https://example.com/plugin.js" aria-label="插件文件地址" /></label><label v-if="/^http:\/\//i.test(inputUrl)" class="market-consent"><input v-model="allowHttp" type="checkbox" />我理解 HTTP 链接没有加密，仍要获取。</label><button class="btn btn-primary btn-block" :disabled="!!busy || !inputUrl.trim()" @click="getUrl">{{ busy === 'fetch' ? '读取中…' : '读取插件信息' }}</button><button class="btn btn-ghost btn-block mt10" :disabled="!!busy" @click="fileInput?.click()"><Icon name="folder" :size="14" />从本地文件安装</button></template>
+    <template v-else-if="dialog === 'import'">
+      <p class="market-caption">先选择要导入的音源格式，再粘贴直链或从本地文件安装。选错格式会直接提示，不会把一种脚本误当成另一种执行。</p>
+      <div class="installed-view-tabs" role="group" aria-label="导入格式">
+        <button :class="{active:importFormat==='auto'}" @click="importFormat='auto'">自动识别</button>
+        <button :class="{active:importFormat==='ceru'}" @click="importFormat='ceru'">澜音 v2</button>
+        <button :class="{active:importFormat==='lx'}" @click="importFormat='lx'">洛雪 LX</button>
+        <button :class="{active:importFormat==='musicfree'}" @click="importFormat='musicfree'">MusicFree</button>
+      </div>
+      <p class="market-caption">{{ importFormat==='ceru' ? '澜音 v2：单个 .ceru.js 插件，文件内声明 exports.manifest。' : importFormat==='lx' ? '洛雪 LX：.js 自定义源，文件头包含 @name / @version 注释。' : importFormat==='musicfree' ? 'MusicFree：单平台插件 .js，或包含 plugins 列表的订阅 JSON。' : '自动识别：依次核对澜音 v2、洛雪 LX、MusicFree，不会猜测来源。' }}</p>
+      <label class="market-field">插件文件地址<input v-model="inputUrl" inputmode="url" :placeholder="importFormat==='ceru' ? 'https://example.com/plugin.ceru.js' : importFormat==='lx' ? 'https://example.com/lx.plugin.js' : importFormat==='musicfree' ? 'https://example.com/plugin.js 或订阅 JSON' : 'https://example.com/plugin.js'" aria-label="插件文件地址" /></label>
+      <label v-if="/^http:\/\//i.test(inputUrl)" class="market-consent"><input v-model="allowHttp" type="checkbox" />我理解 HTTP 链接没有加密，仍要获取。</label>
+      <button class="btn btn-primary btn-block" :disabled="!!busy || !inputUrl.trim()" @click="getUrl">{{ busy === 'fetch' ? '读取中…' : '读取插件信息' }}</button>
+      <button class="btn btn-ghost btn-block mt10" :disabled="!!busy" @click="fileInput?.click()"><Icon name="folder" :size="14" />从本地文件安装</button>
+    </template>
     <template v-else-if="dialog === 'detail' && detail">
       <div class="market-detail-title"><span class="market-monogram" :style="identity(detail.manifestId, detail.name).style">{{ identity(detail.manifestId, detail.name).label }}</span><div><h3>{{ detail.name }}</h3><p>{{ detail.author || '作者未注明' }} · 社区音源</p></div></div>
       <div class="detail-stats"><div><strong>v{{ detail.version }}</strong><small>清单版本</small></div><div><strong>{{ formatName(detail.format) }}</strong><small>插件格式</small></div><div><strong>未检测</strong><small>播放状态</small></div></div>

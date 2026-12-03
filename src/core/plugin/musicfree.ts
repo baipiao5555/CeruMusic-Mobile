@@ -11,13 +11,42 @@ export interface MusicFreeMetadata {
 }
 export const MUSICFREE_PREFIX = 'musicfree.hebijunge.'
 export const musicFreeSnapshots = snapshots as Record<string, MusicFreeMetadata>
+
+/**
+ * Upstream moved from `qq-source.plugin.v1.9.26.js` to the versionless
+ * `qq-source.plugin.js`. Always derive identity from the platform part of the
+ * file name so a catalog refresh cannot change the id that the runtime computes
+ * from the downloaded file.
+ */
+export function musicFreeBaseName(file: string): string {
+  const name = String(file || '').split(/[?#]/)[0].split('/').pop() || ''
+  return name
+    .replace(/\.js$/i, '')
+    .replace(/[.-]v\d+(?:\.\d+){0,3}$/i, '')
+    .replace(/\.plugin$/i, '')
+    .replace(/-source$/i, '')
+    .replace(/[.-]v\d+(?:\.\d+){0,3}$/i, '')
+}
 export function musicFreeSlug(file: string): string {
-  return file.replace(/(?:\.plugin)?\.v[0-9.]+\.js$|-v[0-9.]+\.js$/i, '').replace(/-source$/, '')
+  return musicFreeBaseName(file).toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '')
+}
+function fnv1a(value: string): string {
+  let hash = 0x811c9dc5
+  for (let index = 0; index < value.length; index++) {
+    hash ^= value.charCodeAt(index)
+    hash = Math.imul(hash, 0x01000193)
+  }
+  return (hash >>> 0).toString(36)
+}
+/** File/platform names with no ASCII slug still need a stable, unique id. */
+export function musicFreeIdentitySlug(meta: Pick<MusicFreeMetadata, 'file' | 'platform' | 'name' | 'author'>): string {
+  return musicFreeSlug(meta.file || meta.platform || '') ||
+    'mf-' + fnv1a(`${meta.platform || ''}\u0000${meta.name || ''}\u0000${meta.author || ''}`)
 }
 export function musicFreeManifest(meta: MusicFreeMetadata): any {
-  const slug = musicFreeSlug(meta.file || meta.platform.replace(/[^a-z0-9_-]/gi, '').toLowerCase())
+  const slug = musicFreeIdentitySlug(meta)
   const config = Object.fromEntries((meta.userVariables || []).filter(item => typeof item.key === 'string').slice(0,80).map(item => [item.key, item.defaultValue ?? '']))
-  const providerId = meta.platform.toLowerCase().match(/^[a-z][a-z0-9_-]{0,60}$/)?.[0] || slug
+  const providerId = String(meta.platform || '').toLowerCase().match(/^[a-z][a-z0-9_-]{0,60}$/)?.[0] || slug
   return {
     manifestVersion:2, id:MUSICFREE_PREFIX+slug, name:meta.name || meta.platform, version:meta.version, ...(meta.author?{author:meta.author}:{}),
     description:meta.description || 'MusicFree 插件兼容适配', homepage:'https://github.com/hebijunge/musicfree-plugins',
@@ -67,9 +96,20 @@ export function musicFreeMetadataFromName(sourceName?: string): MusicFreeMetadat
   return { name: display[slug] || slug, platform: slug, version, author: '在线导入', primaryKey: [], supportedQualities: ['128k'], keys: [] }
 }
 
-export async function adaptMusicFreeCode(code: string, known?: MusicFreeMetadata, sourceName?: string): Promise<string | null> {
-  const meta=known || staticMusicFreeMetadata(code) || musicFreeMetadataFromName(sourceName)
+export async function adaptMusicFreeCode(code: string, known?: MusicFreeMetadata, sourceName?: string, versionHint?: string): Promise<string | null> {
+  let meta=known || staticMusicFreeMetadata(code) || musicFreeMetadataFromName(sourceName)
   if(!meta)return null
+  // The file name is the only trusted source of identity for versionless
+  // upstream files. Keep the manifest id equal to the market catalog id even
+  // when the plugin's platform string is Chinese or otherwise not slug-safe.
+  if (!meta.file && sourceName) {
+    const file = String(sourceName).split(/[?#]/)[0].split('/').pop() || ''
+    if (/\.js$/i.test(file)) meta = { ...meta, file }
+  }
+  // Obfuscated exports cannot be read statically. The catalog version is the
+  // same repository's signed-for-this-app metadata, so use it instead of the
+  // filename fallback `1.0.0` (which would look like a downgrade).
+  if (versionHint && (!meta.version || meta.version === '1.0.0')) meta = { ...meta, version: versionHint }
   const manifest=musicFreeManifest(meta)
   if (!meta.file) manifest.id='musicfree.custom.'+(await sha256Hex(meta.platform+'\u0000'+(meta.author||''))).slice(0,32)
   return 'exports.manifest = '+JSON.stringify(manifest)+';\nexports.activate = function(core) { return ('+
@@ -94,7 +134,7 @@ export async function refreshMusicFreeAdapter(code: string, manifest: any): Prom
   } catch { return code }
   if (source === undefined) return code
   const normalized = source.replace(/^\uFEFF/, '').trim()
-  const updated = await adaptMusicFreeCode(normalized, musicFreeSnapshots[await sha256Hex(normalized)])
+  const updated = await adaptMusicFreeCode(normalized, musicFreeSnapshots[await sha256Hex(normalized)], undefined, manifest.version)
   if (!updated) return code
   const next = JSON.parse(updated.slice('exports.manifest = '.length, updated.indexOf(';\nexports.activate')))
   for (const key of ['id', 'version', 'permissions', 'contributes', 'config', 'engines', 'modules']) {

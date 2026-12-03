@@ -26,9 +26,6 @@ export function parseCatalog(input: any, line: CatalogLine = 'github'): CatalogI
       author: String(p.author || ''), description: String(p.description || '').slice(0, 2000), category,
       format: 'ceru' as const, url: base + 'ceru-plugins/' + p.file }
   })
-  items.push({ key: 'lx:five-source', manifestId: 'lx:研发1号:五源合一', name: 'LX 五源合一', version: '1.6.0',
-    author: '研发1号', description: '一个插件提供 QQ、酷我、酷狗、网易云和咪咕平台；播放能力以实际运行结果为准。',
-    category: '常用音乐', format: 'lx', url: base + 'plugins/five-source-lx.plugin.v1.6.0.js' })
   return items
 }
 export const catalogState = reactive({

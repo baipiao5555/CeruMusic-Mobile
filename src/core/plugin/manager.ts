@@ -1,5 +1,4 @@
 import { reactive, ref } from 'vue'
-import { readPluginArtifact } from '@shiqianjiang/ceru-plugin-core'
 import { PluginHost, type PluginHostHooks, type PluginNotice } from './host'
 import { requestRemote, validateRemoteUrl } from './network'
 import { idb, sha256Hex } from '../storage/idb'
@@ -9,9 +8,9 @@ import { assertAccountSummary, type AccountSummary } from '@shiqianjiang/ceru-pl
 import { accountSurfaceEvent, type AccountSurfaceSpec } from './accountSurface'
 import { invalidateOwnerResources } from '../resourceNavigation'
 import { secureStore } from '../native/secureStore'
-import { inspectLxPlugin } from './lx'
 import { normalizeKnownPluginCode } from './compat'
 export { normalizeKnownPluginCode as preparePluginCode } from './compat'
+import { inspectPreparedPlugin, type ImportFormat } from './formats'
 import { repositoryPath, requestRepository } from './distribution'
 import { compareVersions } from '../version'
 
@@ -531,11 +530,13 @@ export async function installPlugin(
     updateUrl?: string
     installOrigin?: 'market' | 'url' | 'file' | 'unknown'
     catalogKey?: string
+    format?: ImportFormat
+    version?: string
   } = {}
 ): Promise<PluginDescriptor> {
   if (new TextEncoder().encode(code).byteLength > 16 * 1024 * 1024) throw new Error('插件文件过大')
-  code = await normalizeKnownPluginCode(code)
-  const manifest = inspectPlugin(code)
+  code = await normalizeKnownPluginCode(code, options.sourceUrl, options.format, options.version)
+  const manifest = inspectPlugin(code, options.format)
   if (typeof manifest.id !== 'string' || !manifest.id || !Array.isArray(manifest.permissions || [])) throw new Error('插件声明缺少有效 ID 或权限清单')
   if (manifest.format !== 'lx' && manifest.manifestVersion !== 2) throw new Error('只支持澜音 v2 插件或洛雪音源')
   const pluginId = (await sha256Hex(manifest.id)).slice(0, 32)
@@ -794,7 +795,7 @@ function normalizePluginFileUrl(value: string): string {
   } catch { return value }
 }
 
-export async function fetchPluginCode(url: string, options: { signal?: AbortSignal; onAttempt?: (message: string) => void } = {}): Promise<string> {
+export async function fetchPluginCode(url: string, options: { signal?: AbortSignal; onAttempt?: (message: string) => void; format?: ImportFormat; raw?: boolean; version?: string } = {}): Promise<string> {
   let response: { status: number; body?: unknown }
   try {
     const path = repositoryPath(url)
@@ -820,10 +821,10 @@ export async function fetchPluginCode(url: string, options: { signal?: AbortSign
   const code = String(response.body ?? '').trim()
   if (!code) throw new Error('插件文件内容为空')
   if (new TextEncoder().encode(code).byteLength > 16 * 1024 * 1024) throw new Error('插件文件过大')
-  return normalizeKnownPluginCode(code, url)
+  return options.raw ? code : normalizeKnownPluginCode(code, url, options.format, options.version)
 }
 
-export function inspectPlugin(code: string): any {
+export function inspectPlugin(code: string, format: ImportFormat = 'auto'): any {
   const text = String(code ?? '')
   if (
     /"lines"\s*:\s*\[/.test(text) &&
@@ -835,13 +836,7 @@ export function inspectPlugin(code: string): any {
       '这个地址返回的是第三方音源配置（如青听音源），不是澜音 v2 插件或洛雪 LX 脚本，不能直接导入。请找该音源提供的 .js 插件，或使用支持该配置格式的客户端。'
     )
   }
-  try {
-    return readPluginArtifact(code).header.manifest
-  } catch (error) {
-    const manifest = inspectLxPlugin(code)
-    if (manifest) return manifest
-    throw error
-  }
+  return inspectPreparedPlugin(code, format).manifest
 }
 
 export async function installDemoPlugin(): Promise<PluginDescriptor> {

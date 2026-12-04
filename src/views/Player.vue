@@ -607,6 +607,7 @@ onUnmounted(() => {
       <div
         ref="lyricsBox"
         class="ly-box"
+        :class="{ 'ly-clear': !settingsState.blurInactiveLyrics }"
         :style="{ '--ly-scale': settingsState.lyricScale }"
         @touchmove.passive="browseLyrics"
         @wheel.passive="browseLyrics"
@@ -844,6 +845,21 @@ onUnmounted(() => {
           />
         </div>
 
+        <div class="ps-row">
+          <div class="f1">
+            <div class="ps-row-t">模糊非当前歌词</div>
+            <div class="ps-row-s">关闭后使用清晰歌词，仍高亮当前行</div>
+          </div>
+          <button
+            class="switch"
+            :class="{ on: settingsState.blurInactiveLyrics }"
+            aria-label="模糊非当前歌词"
+            role="switch"
+            :aria-checked="settingsState.blurInactiveLyrics"
+            @click="updateSettings({ blurInactiveLyrics: !settingsState.blurInactiveLyrics })"
+          />
+        </div>
+
         <div class="ps-label">定时停止</div>
         <div class="chip-row wrap">
           <button
@@ -996,6 +1012,7 @@ onUnmounted(() => {
 .ly-line.near { opacity: .56; filter: blur(1.4px); }
 .ly-line.near.passed { opacity: .32; }
 .ly-line.cur { opacity: 1; filter: none; }
+.ly-clear .ly-line:not(.cur) { opacity: .76; filter: none; }
 .ly-line.passed { color: rgba(255,255,255,.7); }
 .ly-char { color: rgba(255,255,255,.92); transition: color .16s linear; }
 .ly-char.on { color: #173d54; text-shadow: none; }

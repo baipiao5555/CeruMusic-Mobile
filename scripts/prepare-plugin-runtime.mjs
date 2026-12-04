@@ -14,6 +14,16 @@ if (!fs.existsSync(source)) {
 
 fs.mkdirSync(destination, { recursive: true })
 for (const file of files) {
+  if (file === 'sandbox.js') {
+    // core 0.3.14 (also missing in 0.3.16): the bundled v2 HTTP client drops responseType.
+    // Fail on a changed upstream bundle so the shim can be reviewed or removed at upgrade.
+    const code = fs.readFileSync(path.join(source, file), 'utf8')
+    const target = 'credential:a.credential,timeoutMs:a.timeoutMs,operation:a.operation'
+    if (code.split(target).length !== 2) throw new Error('Review v2 sandbox responseType shim after core upgrade')
+    fs.writeFileSync(path.join(destination, file), code.replace(target, 'credential:a.credential,timeoutMs:a.timeoutMs,responseType:a.responseType,operation:a.operation'))
+    console.log('plugin runtime: sandbox.js (v2 binary HTTP support)')
+    continue
+  }
   fs.copyFileSync(path.join(source, file), path.join(destination, file))
   console.log('plugin runtime:', file)
 }

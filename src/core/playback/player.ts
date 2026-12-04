@@ -80,7 +80,7 @@ let reloadRequired = false
 let intentionalPause = false
 let autoResumeAttempts = 0
 let autoResumeTimer: ReturnType<typeof setTimeout> | null = null
-let blobUrl: string | null = null
+let releaseAttachedSource: (() => void) | undefined
 let saveTimer: ReturnType<typeof setTimeout> | null = null
 let wakeLock: any = null
 let lastProgressSync = 0
@@ -101,6 +101,7 @@ function detachAudioSource(): void {
   audio.pause()
   audio.removeAttribute('src')
   audio.load()
+  releasePlaybackSource()
 }
 
 /** Cancels an in-flight start when the user presses pause before it begins. */
@@ -128,7 +129,6 @@ function cancelPendingStart(): boolean {
   // Drop the previous track's source as well: otherwise pressing play again
   // would resume the old song while the UI already shows the new one.
   detachAudioSource()
-  releaseBlob()
   playerState.currentTime = pendingStartSeek
   const track = currentTrack()
   playerState.duration = track?.durationMs ? track.durationMs / 1000 : 0
@@ -514,29 +514,29 @@ function absoluteArtwork(url: string): string {
   return new URL(url, location.href).href
 }
 
-async function resolvePlaybackUrls(track: Track, quality = playerState.quality, signal?: AbortSignal): Promise<{ url: string; fallbackUrl: string }> {
+async function resolvePlaybackUrls(track: Track, quality = playerState.quality, signal?: AbortSignal): Promise<{ url: string; fallbackUrl: string; release?: () => void }> {
   const local = localUrlFor(track)
   if (local) {
     playerState.resolvedQuality = 'local'
     return { url: local, fallbackUrl: '' }
   }
   const source = await playableSource(track, quality, signal)
+  if (signal?.aborted) source.release?.()
   signal?.throwIfAborted()
   const remote = source.url
   playerState.resolvedQuality = source.quality || quality || ''
   // 本机音乐已经是 127.0.0.1 直出，再套一层缓存代理没有意义，还会白占磁盘。
-  if (track.pluginId === 'local' || !settingsState.playbackCache) {
-    return { url: remote, fallbackUrl: '' }
+  if (source.release || track.pluginId === 'local' || !settingsState.playbackCache) {
+    return { url: remote, fallbackUrl: '', release: source.release }
   }
   const cached = await cachedAudioUrl(remote)
   return { url: cached, fallbackUrl: cached === remote ? '' : remote }
 }
 
-function releaseBlob(): void {
-  if (blobUrl) {
-    URL.revokeObjectURL(blobUrl)
-    blobUrl = null
-  }
+function releasePlaybackSource(): void {
+  const release = releaseAttachedSource
+  releaseAttachedSource = undefined
+  release?.()
 }
 
 /** Only selected/running sources; exact recording checks prevent unrelated covers being substituted. */
@@ -568,6 +568,7 @@ async function startPlayback(
   searched = new Set<string>()
 ): Promise<void> {
   if (!audio) initPlayer()
+  if (releaseAttachedSource) detachAudioSource()
   intentionalPause = false
   autoResumeAttempts = 0
   attempted.add(sourceKey(track))
@@ -614,10 +615,14 @@ async function startPlayback(
       const timer = setTimeout(() => controller.abort(new Error(`${qualityLabel(quality)}音质加载超时`)), isWebDavTrack(track) ? 60_000 : 12_000)
       try {
         await Promise.race([aborted, (async () => {
-          const { url, fallbackUrl } = await resolvePlaybackUrls(track, quality, controller.signal)
-          controller.signal.throwIfAborted()
-          if (token !== resolveToken) return
-          releaseBlob(); if (url.startsWith('blob:')) blobUrl = url
+          const { url, fallbackUrl, release } = await resolvePlaybackUrls(track, quality, controller.signal)
+          if (controller.signal.aborted || token !== resolveToken) {
+            release?.()
+            controller.signal.throwIfAborted()
+            return
+          }
+          releasePlaybackSource()
+          releaseAttachedSource = release
           audio!.src = url; applyPlaybackRate()
           audio!.addEventListener('loadedmetadata', () => {
             if (token !== resolveToken || controller.signal.aborted) return
@@ -639,7 +644,7 @@ async function startPlayback(
         break
       } catch (error) {
         if (token !== resolveToken) return
-        controller.abort(); detachAudioSource(); releaseBlob()
+        controller.abort(); detachAudioSource()
         if (index === qualities.length - 1) throw error
         awaitingLoad = true; playerState.playing = false; playerState.loading = true
         logEvent('warn', 'PLAYER', `${qualityLabel(quality)}不可用，尝试较低音质`, String(error))
@@ -669,7 +674,6 @@ async function startPlayback(
     clearLoadTimer()
     startPending = false
     detachAudioSource()
-    releaseBlob()
     playerState.loading = false
     playerState.playing = false
     if (allowFallback && settingsState.autoSourceFallback) {
@@ -984,7 +988,6 @@ export function clearQueue(): void {
   playerState.playing = false
   playerState.currentTime = 0
   playerState.duration = 0
-  releaseBlob()
   syncBackgroundLyrics(undefined, [])
   stopBackgroundAudio()
   persist()

@@ -12,6 +12,7 @@ export interface AppSettings {
   accent: AccentColor
   /** Multiplier applied to the player lyric font size. */
   lyricScale: number
+  blurInactiveLyrics: boolean
   /** Font family used by the whole app (UI and lyrics). */
   fontFamily: AppFont
   playbackRate: number
@@ -63,6 +64,7 @@ export const settingsState = reactive<AppSettings>({
   theme: 'system',
   accent: 'green',
   lyricScale: 1,
+  blurInactiveLyrics: true,
   fontFamily: 'system',
   playbackRate: 1,
   downloadFilenameTemplate: '%t - %s',

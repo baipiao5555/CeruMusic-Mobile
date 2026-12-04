@@ -1,7 +1,7 @@
 import { Capacitor } from '@capacitor/core'
 import { allProviders, invokeProvider, type ProviderHandle } from '../plugin/manager'
 import { playbackQualityCandidates } from '../quality'
-import { localAudioUrl } from '../cache/audioCache'
+import { localAudioUrl, openAudioStream } from '../cache/audioCache'
 import type { Track } from '../track'
 import { isWebDavTrack, resolveWebDavTrackSource } from '../sync/webdavMedia'
 
@@ -15,6 +15,7 @@ export interface TrackSource {
   url: string
   headers?: Record<string, string>
   quality?: string
+  release?: () => void
 }
 
 /** Intersect the owning source capabilities with the song, never advertise unsupported tiers. */
@@ -76,48 +77,13 @@ function hydratedRef(track: Track): any {
 export async function playableSource(track: Track, requestedQuality = '', signal?: AbortSignal): Promise<TrackSource> {
   const source = await resolveTrackSource(track, requestedQuality, signal)
   signal?.throwIfAborted()
-  if (source.headers && Object.keys(source.headers).length) return { ...source, url:await fetchWithHeaders(source.url, source.headers, signal) }
-  return source
-}
-export async function playableUrl(track: Track, requestedQuality = ''): Promise<string> {
-  return (await playableSource(track, requestedQuality)).url
-}
-
-async function fetchWithHeaders(url: string, headers: Record<string, string>, signal?: AbortSignal): Promise<string> {
-  const { CapacitorHttp } = await import('@capacitor/core')
-  if (!Capacitor.isNativePlatform()) {
-    const response = await fetch(url, { headers, signal })
-    if (!response.ok) throw new Error('音频下载失败: HTTP ' + response.status)
-    const blob = await response.blob(); signal?.throwIfAborted()
-    signal?.throwIfAborted()
-  return URL.createObjectURL(blob)
-  }
-  const response = await CapacitorHttp.request({
-    url,
-    method: 'GET',
-    headers,
-    responseType: 'arraybuffer'
-  })
+  if (!source.headers || !Object.keys(source.headers).length) return source
+  if (Capacitor.isNativePlatform()) return { ...source, ...await openAudioStream(source.url, source.headers, signal) }
+  // The browser runner cannot stream a custom-header request into an <audio> element.
+  const response = await fetch(source.url, { headers: source.headers, signal })
+  if (!response.ok) throw new Error('音频下载失败: HTTP ' + response.status)
+  const blob = await response.blob()
   signal?.throwIfAborted()
-  if (response.status < 200 || response.status >= 300) {
-    throw new Error('音频下载失败: HTTP ' + response.status)
-  }
-  const suppliedType = String(Object.entries(response.headers ?? {}).find(([key]) => key.toLowerCase() === 'content-type')?.[1] || '').split(';')[0].trim().toLowerCase()
-  const mime = ({'audio/x-flac':'audio/flac','audio/x-wav':'audio/wav','audio/x-m4a':'audio/mp4','audio/m4a':'audio/mp4'} as Record<string,string>)[suppliedType] || (/^(audio\/|video\/(mp4|webm))/.test(suppliedType) ? suppliedType : 'application/octet-stream')
-  let blob: Blob
-  if (response.data instanceof ArrayBuffer) {
-    blob = new Blob([response.data], { type: mime })
-  } else if (ArrayBuffer.isView(response.data)) {
-    const bytes = new Uint8Array(response.data.buffer, response.data.byteOffset, response.data.byteLength).slice()
-    blob = new Blob([bytes], { type: mime })
-  } else if (typeof response.data === 'string') {
-    const binary = atob(response.data)
-    const bytes = new Uint8Array(binary.length)
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
-    blob = new Blob([bytes], { type: mime })
-  } else {
-    throw new Error('原生音频响应不是有效的二进制数据')
-  }
-  signal?.throwIfAborted()
-  return URL.createObjectURL(blob)
+  const url = URL.createObjectURL(blob)
+  return { ...source, url, release: () => URL.revokeObjectURL(url) }
 }

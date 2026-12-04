@@ -7,6 +7,9 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
 import java.io.File;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.Map;
 
 /**
  * 播放缓存：把 audio 的远程地址换成本机代理地址，边播边落盘，重听直接读本地。
@@ -19,11 +22,36 @@ public class AudioCachePlugin extends Plugin {
 
     private AudioCacheServer server;
 
-    private AudioCacheServer server() {
+    private synchronized AudioCacheServer server() {
         if (server == null) {
             server = new AudioCacheServer(getContext(), new File(getContext().getCacheDir(), "audio"), MAX_BYTES);
         }
         return server;
+    }
+
+    @PluginMethod
+    public void registerStream(PluginCall call) {
+        try {
+            JSObject supplied = call.getObject("headers", new JSObject());
+            Map<String, String> headers = new HashMap<>();
+            for (Iterator<String> keys = supplied.keys(); keys.hasNext();) {
+                String key = keys.next();
+                Object value = supplied.opt(key);
+                if (value instanceof String) headers.put(key, (String) value);
+            }
+            String id = server().registerStream(call.getString("url", ""), headers);
+            JSObject result = new JSObject();
+            result.put("id", id);
+            call.resolve(result);
+        } catch (Exception error) {
+            call.reject("无法登记音频流");
+        }
+    }
+
+    @PluginMethod
+    public void releaseStream(PluginCall call) {
+        server().releaseStream(call.getString("id", ""));
+        call.resolve();
     }
 
     @PluginMethod

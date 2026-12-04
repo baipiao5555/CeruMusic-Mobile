@@ -19,11 +19,14 @@ import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.regex.Pattern;
 
 /**
  * 本机音频缓存代理。
@@ -34,6 +37,10 @@ import java.util.concurrent.Executors;
  */
 public class AudioCacheServer {
     private static final int BUFFER = 64 * 1024;
+    private static final Pattern HEADER_NAME = Pattern.compile("[!#$%&'*+.^_`|~0-9a-zA-Z-]{1,128}");
+    private static final Pattern HEADER_VALUE = Pattern.compile("[^\\x00-\\x08\\x0a-\\x1f\\x7f]*");
+    private static final Pattern BLOCKED_HEADER = Pattern.compile(
+            "(?i)^(host|connection|content-length|transfer-encoding|proxy-.*|upgrade|te|trailer|keep-alive|expect|range|accept-encoding)$");
     private static final String USER_AGENT =
             "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36";
 
@@ -42,6 +49,7 @@ public class AudioCacheServer {
     private final String token;
     private final android.content.Context context;
     private final ExecutorService pool = Executors.newCachedThreadPool();
+    private final Map<String, StreamRequest> streams = new HashMap<>();
     private ServerSocket socket;
     private volatile boolean running;
 
@@ -77,6 +85,58 @@ public class AudioCacheServer {
 
     String token() {
         return token;
+    }
+
+    synchronized String registerStream(String url, Map<String, String> supplied) throws Exception {
+        if (url.length() > 16384 || supplied.size() > 32 || streams.size() >= 16) throw new IOException("too many stream parameters");
+        URL upstream = new URL(url);
+        if (!"http".equals(upstream.getProtocol()) && !"https".equals(upstream.getProtocol())) throw new IOException("bad stream protocol");
+        Map<String, String> headers = new HashMap<>();
+        for (Map.Entry<String, String> field : supplied.entrySet()) {
+            String name = field.getKey();
+            String value = field.getValue();
+            if (HEADER_NAME.matcher(name).matches() && !BLOCKED_HEADER.matcher(name).matches()
+                    && value.length() <= 8192 && HEADER_VALUE.matcher(value).matches()) {
+                headers.put(name.toLowerCase(Locale.ROOT), value);
+            }
+        }
+        String id = UUID.randomUUID().toString();
+        streams.put(id, new StreamRequest(upstream, headers));
+        return id;
+    }
+
+    void releaseStream(String id) {
+        StreamRequest stream;
+        synchronized (this) { stream = streams.remove(id); }
+        if (stream != null) stream.close();
+    }
+
+    private final class StreamRequest {
+        final URL upstream;
+        final Map<String, String> headers;
+        final Set<Socket> clients = new HashSet<>();
+        final Set<HttpURLConnection> connections = new HashSet<>();
+        boolean closed;
+
+        StreamRequest(URL upstream, Map<String, String> headers) {
+            this.upstream = upstream;
+            this.headers = headers;
+        }
+
+        synchronized boolean attach(Socket client) { return !closed && clients.add(client); }
+        synchronized void detach(Socket client) { clients.remove(client); }
+        synchronized void attach(HttpURLConnection connection) throws IOException {
+            if (closed) throw new IOException("stream released");
+            connections.add(connection);
+        }
+        synchronized void detach(HttpURLConnection connection) { connections.remove(connection); }
+        synchronized void close() {
+            closed = true;
+            for (Socket client : clients) {
+                try { client.close(); } catch (IOException ignored) {}
+            }
+            for (HttpURLConnection connection : connections) pool.execute(connection::disconnect);
+        }
     }
 
     long size() {
@@ -131,6 +191,24 @@ public class AudioCacheServer {
                 writeError(out, 403, "forbidden");
                 return;
             }
+            if ("/stream".equals(target.substring(0, queryStart))) {
+                if (!head && !"GET".equals(parts[0])) {
+                    writeError(out, 405, "method not allowed");
+                    return;
+                }
+                StreamRequest stream;
+                synchronized (this) { stream = streams.get(query.get("s")); }
+                if (stream == null || !stream.attach(client)) {
+                    writeError(out, 404, "stream unavailable");
+                    return;
+                }
+                try {
+                    proxy(out, stream.upstream.toExternalForm(), range, head, stream);
+                } finally {
+                    stream.detach(client);
+                }
+                return;
+            }
             String upstream = query.get("u");
             if (query.containsKey("id")) {
                 serveLocal(out, query.get("id"), range, head);
@@ -164,11 +242,11 @@ public class AudioCacheServer {
             boolean fullRange = range == null || range.isEmpty() || range.replace(" ", "").matches("bytes=0+-[0-9]*");
             if (!fullRange) {
                 // 中途 seek 的 Range 直接透传，避免把半截文件当成完整缓存
-                proxy(out, upstream, range, head);
+                proxy(out, upstream, range, head, null);
                 return;
             }
             if (head) {
-                proxy(out, upstream, null, true);
+                proxy(out, upstream, null, true, null);
                 return;
             }
             downloadAndServe(out, upstream, cacheFile, range != null && !range.isEmpty());
@@ -399,40 +477,88 @@ public class AudioCacheServer {
         }
     }
 
-    private void proxy(OutputStream out, String upstream, String range, boolean head) throws IOException {
-        HttpURLConnection connection = open(upstream, range, head ? "HEAD" : "GET");
-        int code = connection.getResponseCode();
-        if (code != 200 && code != 206) {
-            writeError(out, 502, "upstream " + code);
-            connection.disconnect();
-            return;
-        }
-        StringBuilder response = new StringBuilder();
-        response.append(code == 206 ? "HTTP/1.1 206 Partial Content\r\n" : "HTTP/1.1 200 OK\r\n");
-        String type = connection.getContentType();
-        response.append("Content-Type: ").append(type == null ? "audio/mpeg" : type).append("\r\n");
-        response.append("Accept-Ranges: bytes\r\n");
-        String contentRange = connection.getHeaderField("Content-Range");
-        if (contentRange != null) response.append("Content-Range: ").append(contentRange).append("\r\n");
-        long length = contentLength(connection);
-        if (length > 0) response.append("Content-Length: ").append(length).append("\r\n");
-        response.append("Connection: close\r\n\r\n");
-        out.write(response.toString().getBytes(StandardCharsets.UTF_8));
-        out.flush();
-        if (head) {
-            connection.disconnect();
-            return;
-        }
-        try (InputStream body = new BufferedInputStream(connection.getInputStream(), BUFFER)) {
-            byte[] buffer = new byte[BUFFER];
-            int read;
-            while ((read = body.read(buffer)) > 0) {
-                out.write(buffer, 0, read);
+    private void proxy(OutputStream out, String upstream, String range, boolean head, StreamRequest stream) throws IOException {
+        String method = head ? "HEAD" : "GET";
+        HttpURLConnection connection = stream == null ? open(upstream, range, method) : openStream(stream, range, method);
+        try {
+            int code = connection.getResponseCode();
+            if (code != 200 && code != 206 && (stream == null || code != 416)) {
+                writeError(out, 502, "upstream " + code);
+                return;
             }
+            StringBuilder response = new StringBuilder();
+            response.append(code == 416 ? "HTTP/1.1 416 Range Not Satisfiable\r\n"
+                    : code == 206 ? "HTTP/1.1 206 Partial Content\r\n" : "HTTP/1.1 200 OK\r\n");
+            String type = connection.getContentType();
+            if (stream != null && type != null) {
+                String mime = type.split(";", 2)[0].trim().toLowerCase(Locale.ROOT);
+                if (mime.equals("audio/x-flac")) type = "audio/flac";
+                if (mime.equals("audio/x-wav")) type = "audio/wav";
+                if (mime.equals("audio/x-m4a") || mime.equals("audio/m4a")) type = "audio/mp4";
+            }
+            response.append("Content-Type: ").append(type == null ? "audio/mpeg" : type).append("\r\n");
+            response.append("Accept-Ranges: bytes\r\n");
+            String contentRange = connection.getHeaderField("Content-Range");
+            if (contentRange != null) response.append("Content-Range: ").append(contentRange).append("\r\n");
+            long length = code == 416 ? 0 : contentLength(connection);
+            if (length > 0 || code == 416) response.append("Content-Length: ").append(length).append("\r\n");
+            response.append("Cache-Control: no-store\r\nConnection: close\r\n\r\n");
+            out.write(response.toString().getBytes(StandardCharsets.UTF_8));
             out.flush();
+            if (head || code == 416) return;
+            try (InputStream body = connection.getInputStream()) {
+                byte[] buffer = new byte[BUFFER];
+                int read;
+                while ((read = body.read(buffer)) > 0) {
+                    out.write(buffer, 0, read);
+                    if (stream != null) out.flush();
+                }
+                out.flush();
+            }
         } finally {
+            if (stream != null) stream.detach(connection);
             connection.disconnect();
         }
+    }
+
+    private HttpURLConnection openStream(StreamRequest stream, String range, String method) throws IOException {
+        URL url = stream.upstream;
+        Map<String, String> headers = stream.headers;
+        for (int redirects = 0; redirects <= 5; redirects++) {
+            try { NetworkSafety.validate(context, url); }
+            catch (Exception error) { throw new IOException("blocked audio stream"); }
+            HttpURLConnection connection = open(url.toExternalForm(), range, method);
+            boolean keep = false;
+            try {
+                connection.setInstanceFollowRedirects(false);
+                connection.setRequestProperty("Accept-Encoding", "identity");
+                for (Map.Entry<String, String> header : headers.entrySet()) {
+                    connection.setRequestProperty(header.getKey(), header.getValue());
+                }
+                stream.attach(connection);
+                int status = connection.getResponseCode();
+                String location = connection.getHeaderField("Location");
+                if (location == null || (status != 301 && status != 302 && status != 303 && status != 307 && status != 308)) {
+                    keep = true;
+                    return connection;
+                }
+                URL next = new URL(url, location);
+                // Do not forward arbitrary plugin headers (which may carry credentials) to a new origin.
+                if (!url.getProtocol().equals(next.getProtocol()) || !url.getHost().equalsIgnoreCase(next.getHost())
+                        || port(url) != port(next)) headers = java.util.Collections.emptyMap();
+                url = next;
+            } finally {
+                if (!keep) {
+                    stream.detach(connection);
+                    connection.disconnect();
+                }
+            }
+        }
+        throw new IOException("too many audio redirects");
+    }
+
+    private static int port(URL url) {
+        return url.getPort() >= 0 ? url.getPort() : url.getDefaultPort();
     }
 
     private static long contentLength(HttpURLConnection connection) {

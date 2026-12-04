@@ -29,8 +29,8 @@
 ## 产物
 
 - `CeruMusic-Mobile-v2.8.7.apk`
-- 大小：7,866,184 字节
-- SHA256：`926f467efb1644e348a563a33505a4a114ec42c9d11498556d2e52b4d1fe532f`
+- 大小：7,866,272 字节
+- SHA256：`f35b75935d6c245f4626f2b4d7aa804957b73dd4dc86181873c7bc2c4212c3e6`
 - 包名 `com.ceru.music.mobile`，versionCode `24091`，versionName `2.8.7`
 - 签名证书 SHA256：`f8059b18bc542dd99f974e1c46987e9a03bcc4f2e9d6a2e989b9857c3d129c9e`
 

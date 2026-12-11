@@ -12,19 +12,19 @@
 
 | 推荐 | 搜索 | 播放 |
 | --- | --- | --- |
-| ![推荐](docs/screenshots/01-discover.png) | ![搜索](docs/screenshots/02-search.png) | ![播放](docs/screenshots/04-player.png) |
+| ![推荐](docs/screenshots/v2.8.8-01-discover.png) | ![搜索](docs/screenshots/v2.8.8-02-search.png) | ![播放](docs/screenshots/v2.8.8-04-player.png) |
 
 | 歌词 | 我的 | 歌单 |
 | --- | --- | --- |
-| ![歌词](docs/screenshots/05-lyrics.png) | ![我的](docs/screenshots/06-library.png) | ![歌单](docs/screenshots/07-playlists.png) |
+| ![歌词](docs/screenshots/v2.8.8-05-lyrics.png) | ![我的](docs/screenshots/v2.8.8-06-library.png) | ![歌单](docs/screenshots/v2.8.8-07-playlists.png) |
 
 | 设置 | 插件管理 | 更新 |
 | --- | --- | --- |
-| ![设置](docs/screenshots/08-settings.png) | ![插件](docs/screenshots/09-plugins.png) | ![更新](docs/screenshots/10-update.png) |
+| ![设置](docs/screenshots/v2.8.8-08-settings.png) | ![插件](docs/screenshots/v2.8.8-09-plugins.png) | ![更新](docs/screenshots/v2.8.8-10-update.png) |
 
 | 边听边逛 |
 | --- |
-| ![边听边逛](docs/screenshots/03-discover-playing.png) |
+| ![边听边逛](docs/screenshots/v2.8.8-03-discover-playing.png) |
 
 ## 功能
 
@@ -243,3 +243,4 @@ node scripts/test-network-policy.mjs
 - 图标与品牌资源来自上游项目
 
 本项目不分发任何音乐文件或第三方音源插件。请确保你安装和使用的插件符合当地法律法规。
+

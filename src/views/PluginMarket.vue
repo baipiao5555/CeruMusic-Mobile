@@ -30,7 +30,7 @@ const marketItems=computed(()=>pluginFormat.value==='musicfree'
   : pluginFormat.value==='all'
     ? [...catalogState.items,...lxCatalogState.items,...musicFreeCatalogState.items]
     : [...catalogState.items,...lxCatalogState.items])
-function formatName(format?:string):string{return format==='musicfree'?'MusicFree':format==='lx'?'LX':'Ceru v2'}
+function formatName(format?:string):string{return format==='musicfree'?'MusicFree':format==='lx'?'LX':format==='ceru3'?'澜音 v3':'Ceru v2'}
 async function refreshMarket(force=false):Promise<void>{
   if(pluginFormat.value==='musicfree')await refreshMusicFreeCatalog(force,catalogState.line)
   else if(pluginFormat.value==='all')await Promise.all([refreshCatalog(force),refreshLxCatalog(force,catalogState.line),refreshMusicFreeCatalog(force,catalogState.line)])
@@ -260,7 +260,7 @@ async function prepare(raw: string, origin: Pending['origin'], sourceUrl?: strin
   let manifest: any
   try { manifest = inspectPlugin(code, prepared ? 'auto' : format) } catch (e: any) {
     if (item?.format === 'ceru' && /Expected exports\.manifest/.test(e.message || '')) throw new Error('这个仓库文件采用未匹配的混淆声明，已安全停止；请规范导出声明或更新本版兼容数据')
-    throw new Error('无法识别插件文件；仅支持澜音 v2、洛雪 LX 或 MusicFree：' + (e.message || '格式不兼容'))
+    throw new Error('无法识别插件文件；仅支持澜音 v2 / v3、洛雪 LX 或 MusicFree：' + (e.message || '格式不兼容'))
   }
   if (item && manifest.id !== item.manifestId) {
     // The old versionless-file catalog derived `qq-source.plugin` while the
@@ -581,11 +581,12 @@ onUnmounted(() => { downloadController?.abort(); if (dialog.value) document.body
       <div class="installed-view-tabs" role="group" aria-label="导入格式">
         <button :class="{active:importFormat==='auto'}" @click="importFormat='auto'">自动识别</button>
         <button :class="{active:importFormat==='ceru'}" @click="importFormat='ceru'">澜音 v2</button>
+        <button :class="{active:importFormat==='ceru3'}" @click="importFormat='ceru3'">澜音 v3</button>
         <button :class="{active:importFormat==='lx'}" @click="importFormat='lx'">洛雪 LX</button>
         <button :class="{active:importFormat==='musicfree'}" @click="importFormat='musicfree'">MusicFree</button>
       </div>
-      <p class="market-caption">{{ importFormat==='ceru' ? '澜音 v2：单个 .ceru.js 插件，文件内声明 exports.manifest。' : importFormat==='lx' ? '洛雪 LX：.js 自定义源，文件头包含 @name / @version 注释。' : importFormat==='musicfree' ? 'MusicFree：单平台插件 .js，或包含 plugins 列表的订阅 JSON。' : '自动识别：依次核对澜音 v2、洛雪 LX、MusicFree，不会猜测来源。' }}</p>
-      <label class="market-field">插件文件地址<input v-model="inputUrl" inputmode="url" :placeholder="importFormat==='ceru' ? 'https://example.com/plugin.ceru.js' : importFormat==='lx' ? 'https://example.com/lx.plugin.js' : importFormat==='musicfree' ? 'https://example.com/plugin.js 或订阅 JSON' : 'https://example.com/plugin.js'" aria-label="插件文件地址" /></label>
+      <p class="market-caption">{{ importFormat==='ceru' ? '澜音 v2：单个 .ceru.js 插件，文件内声明 exports.manifest 与 manifestVersion 2。' : importFormat==='ceru3' ? '澜音 v3：manifestVersion 3 的单文件插件，单独运行，不会按 v2 解析。' : importFormat==='lx' ? '洛雪 LX：.js 自定义源，文件头包含 @name / @version 注释。' : importFormat==='musicfree' ? 'MusicFree：单平台插件 .js，或包含 plugins 列表的订阅 JSON。' : '自动识别：依次核对澜音 v3、澜音 v2、洛雪 LX、MusicFree，不会猜测来源。' }}</p>
+      <label class="market-field">插件文件地址<input v-model="inputUrl" inputmode="url" :placeholder="importFormat==='ceru' || importFormat==='ceru3' ? 'https://example.com/plugin.ceru.js' : importFormat==='lx' ? 'https://example.com/lx.plugin.js' : importFormat==='musicfree' ? 'https://example.com/plugin.js 或订阅 JSON' : 'https://example.com/plugin.js'" aria-label="插件文件地址" /></label>
       <label v-if="/^http:\/\//i.test(inputUrl)" class="market-consent"><input v-model="allowHttp" type="checkbox" />我理解 HTTP 链接没有加密，仍要获取。</label>
       <button class="btn btn-primary btn-block" :disabled="!!busy || !inputUrl.trim()" @click="getUrl">{{ busy === 'fetch' ? '读取中…' : '读取插件信息' }}</button>
       <button class="btn btn-ghost btn-block mt10" :disabled="!!busy" @click="fileInput?.click()"><Icon name="folder" :size="14" />从本地文件安装</button>

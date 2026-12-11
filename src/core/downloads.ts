@@ -362,6 +362,15 @@ export async function removeTask(id: string, deleteFile = true): Promise<void> {
   persist()
 }
 
+/** Bulk removal keeps completed files optional; failed records never own a file. */
+export async function removeTasks(ids: string[], deleteFiles = true): Promise<void> {
+  for (const id of ids) {
+    const task = findTask(id)
+    if (!task) continue
+    await removeTask(id, deleteFiles && task.status === 'completed')
+  }
+}
+
 export function isLegacyDownload(task: DownloadTask): boolean {
   return task.status === 'completed' && !!task.path && !task.path.startsWith('content://') && !task.blobUrl
 }

@@ -42,3 +42,17 @@ const licenses=names.map(name=>{
 }).join('\n')
 fs.writeFileSync(path.join(destination,'musicfree-licenses.txt'),licenses)
 console.log('plugin runtime: MusicFree dependency bundle')
+
+// 澜音 v3 uses a different sandbox bundle and icon catalog. Keep it in its
+// own directory so a v2 runtime upgrade can never silently replace it.
+const v3Source = path.join(root, 'node_modules', '@ceru-v3', 'core', 'assets')
+if (!fs.existsSync(v3Source)) {
+  console.error('未找到 @ceru-v3/core，请先运行 npm install')
+  process.exit(1)
+}
+const v3Destination = path.join(destination, 'v3')
+fs.mkdirSync(v3Destination, { recursive: true })
+for (const file of ['sandbox.js', 'catalog.json']) {
+  fs.copyFileSync(path.join(v3Source, file), path.join(v3Destination, file))
+  console.log('plugin runtime: v3/' + file)
+}

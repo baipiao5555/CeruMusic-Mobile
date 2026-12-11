@@ -11,6 +11,7 @@ import { secureStore } from '../native/secureStore'
 import { normalizeKnownPluginCode } from './compat'
 export { normalizeKnownPluginCode as preparePluginCode } from './compat'
 import { inspectPreparedPlugin, type ImportFormat } from './formats'
+import { V3PluginHost } from './v3-host'
 import { repositoryPath, requestRepository } from './distribution'
 import { compareVersions } from '../version'
 
@@ -51,7 +52,7 @@ export interface PluginDescriptor {
   catalogKey?: string
   artifactSha256?: string
   hasRollback?: boolean
-  format?: 'lx' | 'musicfree'
+  format?: 'ceru' | 'ceru3' | 'lx' | 'musicfree'
 }
 
 interface PluginRecord {
@@ -96,7 +97,8 @@ export const navigationRequest = ref<any>(null)
 
 let resolvePermission: ((allowed: boolean) => void) | null = null
 let toastId = 0
-const hosts = new Map<string, PluginHost>()
+const hosts = new Map<string, PluginHost | V3PluginHost>()
+type PluginHostLike = PluginHost | V3PluginHost
 const records = new Map<string, PluginRecord>()
 const hostHooks: Partial<PluginHostHooks> = {}
 
@@ -187,7 +189,7 @@ function hooksFor(): PluginHostHooks {
   }
 }
 
-function descriptorFor(record: PluginRecord, host?: PluginHost): PluginDescriptor {
+function descriptorFor(record: PluginRecord, host?: PluginHostLike): PluginDescriptor {
   const manifest = host?.getManifest() ?? record.manifest
   const methods = host?.getProviderMethods() ?? {}
   const iconUrls = host?.getProviderIconUrls() ?? {}
@@ -428,7 +430,7 @@ export async function importPlaylist(
 }
 
 async function importPlaylistWith(
-  host: PluginHost,
+  host: PluginHostLike,
   importer: PlaylistImporterHandle,
   target: string
 ): Promise<ImportedPlaylist> {
@@ -538,7 +540,9 @@ export async function installPlugin(
   code = await normalizeKnownPluginCode(code, options.sourceUrl, options.format, options.version)
   const manifest = inspectPlugin(code, options.format)
   if (typeof manifest.id !== 'string' || !manifest.id || !Array.isArray(manifest.permissions || [])) throw new Error('插件声明缺少有效 ID 或权限清单')
-  if (manifest.format !== 'lx' && manifest.manifestVersion !== 2) throw new Error('只支持澜音 v2 插件或洛雪音源')
+  if (manifest.format !== 'lx' && manifest.format !== 'ceru3' && manifest.manifestVersion !== 2) {
+    throw new Error('只支持澜音 v2 / v3 插件或洛雪音源')
+  }
   const pluginId = (await sha256Hex(manifest.id)).slice(0, 32)
   return withPluginOperation(pluginId, async () => {
   const original = records.get(pluginId)
@@ -833,7 +837,7 @@ export function inspectPlugin(code: string, format: ImportFormat = 'auto'): any 
     !/\bexports\s*\.\s*manifest\b/.test(text)
   ) {
     throw new Error(
-      '这个地址返回的是第三方音源配置（如青听音源），不是澜音 v2 插件或洛雪 LX 脚本，不能直接导入。请找该音源提供的 .js 插件，或使用支持该配置格式的客户端。'
+      '这个地址返回的是第三方音源配置（如青听音源），不是澜音 v2 / v3 插件或洛雪 LX 脚本，不能直接导入。请找该音源提供的 .js 插件，或使用支持该配置格式的客户端。'
     )
   }
   return inspectPreparedPlugin(code, format).manifest
@@ -855,7 +859,8 @@ async function enablePluginInternal(pluginId: string): Promise<void> {
     refresh()
     return
   }
-  const host = new PluginHost({
+  const HostClass = record.manifest.format === 'ceru3' ? V3PluginHost : PluginHost
+  const host = new HostClass({
     pluginId,
     code: record.code,
     manifest: record.manifest,
@@ -962,7 +967,7 @@ export function preferProvider(providerId: string, pluginId: string): void {
   pluginState.selectedSourcePlugin = next
 }
 
-function accountHost(pluginId: string, accountId: string): { host: PluginHost; item: any } {
+function accountHost(pluginId: string, accountId: string): { host: PluginHostLike; item: any } {
   const host = hosts.get(pluginId)
   const item = host?.getManifest().contributes?.accountItems?.find((a: any) => a.id === accountId)
   if (!host || !item) throw new Error('账号音源已停用或未声明该登录能力')

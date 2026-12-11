@@ -13,6 +13,7 @@ import {
   exportLegacyDownload,
   isLegacyDownload,
   removeTask,
+  removeTasks,
   retryTask,
   type DownloadTask
 } from '@/core/downloads'
@@ -34,6 +35,10 @@ async function exportOld(task: DownloadTask): Promise<void> {
 }
 const summary = computed(() => downloadSummary())
 const tasks = computed(() => downloadState.tasks)
+const selecting = ref(false)
+const selectedIds = ref<string[]>([])
+const selectedCount = computed(() => selectedIds.value.length)
+const allSelected = computed(() => tasks.value.length > 0 && tasks.value.every((task) => selectedIds.value.includes(task.id)))
 
 const activeTasks = computed(() =>
   tasks.value.filter((task) => task.status === 'downloading' || task.status === 'queued')
@@ -45,6 +50,48 @@ const completedTasks = computed(() => tasks.value.filter((task) => task.status =
 const completedSize = computed(() =>
   formatSize(completedTasks.value.reduce((total, task) => total + (task.size || 0), 0))
 )
+
+function isSelected(task: DownloadTask): boolean {
+  return selectedIds.value.includes(task.id)
+}
+
+function toggleSelected(task: DownloadTask): void {
+  selectedIds.value = isSelected(task)
+    ? selectedIds.value.filter((id) => id !== task.id)
+    : [...selectedIds.value, task.id]
+}
+
+function toggleSelecting(): void {
+  selecting.value = !selecting.value
+  if (!selecting.value) selectedIds.value = []
+}
+
+function toggleSelectAll(): void {
+  selectedIds.value = allSelected.value ? [] : tasks.value.map((task) => task.id)
+}
+
+async function removeSelected(): Promise<void> {
+  if (!selectedCount.value) return
+  const picked = tasks.value.filter((task) => isSelected(task))
+  const completed = picked.filter((task) => task.status === 'completed').length
+  const ok = await confirmAction({
+    title: `删除所选的 ${picked.length} 条记录？`,
+    body: completed
+      ? `其中 ${completed} 个已下载文件会一并删除，之后需要重新下载；失败或已取消的记录只移除列表。`
+      : '失败或已取消的记录会从列表移除，已下载的文件不受影响。',
+    confirmText: '删除所选',
+    danger: true
+  })
+  if (!ok) return
+  try {
+    await removeTasks(picked.map((task) => task.id), true)
+    notify(`已删除 ${picked.length} 条下载记录`)
+    selectedIds.value = []
+    selecting.value = tasks.value.length > 0
+  } catch (error: any) {
+    notify('部分记录未能删除：' + (error?.message || '请检查文件夹权限'))
+  }
+}
 
 function formatSize(bytes: number): string {
   if (!bytes || bytes <= 0) return '0 MB'
@@ -115,7 +162,11 @@ async function remove(task: DownloadTask): Promise<void> {
     danger: completed
   })
   if (!ok) return
-  try { await removeTask(task.id, completed) } catch (error: any) { notify('未能删除：'+(error?.message || '请检查文件夹权限')) }
+  try {
+    await removeTask(task.id, completed)
+    selectedIds.value = selectedIds.value.filter((id) => id !== task.id)
+    if (!tasks.value.length) selecting.value = false
+  } catch (error: any) { notify('未能删除：'+(error?.message || '请检查文件夹权限')) }
 }
 
 async function clearAll(): Promise<void> {
@@ -127,7 +178,11 @@ async function clearAll(): Promise<void> {
     danger: true
   })
   if (!ok) return
-  try { await clearCompleted(); notify('已清理下载文件') } catch (error: any) { notify('部分文件未能删除：'+(error?.message || '请检查文件夹权限')) }
+  try {
+    await clearCompleted()
+    selectedIds.value = selectedIds.value.filter((id) => tasks.value.some((task) => task.id === id))
+    notify('已清理下载文件')
+  } catch (error: any) { notify('部分文件未能删除：'+(error?.message || '请检查文件夹权限')) }
 }
 
 function queueHint(task: DownloadTask): string {
@@ -162,7 +217,20 @@ function completedMeta(task: DownloadTask): string {
           <h1 class="headline">下载</h1>
         </div>
         <div class="page-actions">
+          <button v-if="!selecting" class="textbtn" @click="toggleSelecting">选择</button>
+          <button v-else class="textbtn" @click="toggleSelectAll">
+            {{ allSelected ? '取消全选' : '全选' }}
+          </button>
           <button
+            v-if="selecting"
+            class="textbtn danger"
+            :disabled="!selectedCount"
+            @click="removeSelected"
+          >
+            删除 {{ selectedCount }}
+          </button>
+          <button
+            v-if="!selecting"
             class="iconbtn soft trashbtn"
             aria-label="清理已完成"
             :disabled="!summary.completed"
@@ -171,6 +239,7 @@ function completedMeta(task: DownloadTask): string {
             <Icon name="trash" :size="19" />
             <span v-if="summary.completed" class="count">{{ summary.completed }}</span>
           </button>
+          <button v-if="selecting" class="textbtn" @click="toggleSelecting">完成</button>
         </div>
       </header>
 
@@ -198,7 +267,22 @@ function completedMeta(task: DownloadTask): string {
             <span class="en">Downloading</span>
           </div>
           <div class="pgrp">
-            <div v-for="task in activeTasks" :key="task.id" class="prow tall">
+            <div
+              v-for="task in activeTasks"
+              :key="task.id"
+              class="prow tall"
+              :class="{ selecting }"
+              @click="selecting && toggleSelected(task)"
+            >
+              <button
+                v-if="selecting"
+                class="selbox"
+                :class="{ on: isSelected(task) }"
+                :aria-label="isSelected(task) ? '取消选择' : '选择'"
+                @click.stop="toggleSelected(task)"
+              >
+                <Icon v-if="isSelected(task)" name="check" :size="14" />
+              </button>
               <div class="pcv">
                 <img :src="task.track.artwork" alt="" />
               </div>
@@ -218,7 +302,7 @@ function completedMeta(task: DownloadTask): string {
                 </div>
               </div>
               <div class="ppct" :class="{ muted: task.status === 'queued' }">{{ percent(task) }}</div>
-              <button class="px" aria-label="取消下载" @click="cancelTask(task.id)">
+              <button v-if="!selecting" class="px" aria-label="取消下载" @click.stop="cancelTask(task.id)">
                 <Icon name="close" :size="16" />
               </button>
             </div>
@@ -233,7 +317,22 @@ function completedMeta(task: DownloadTask): string {
             <button class="act" @click="retryAll">全部重试</button>
           </div>
           <div class="pgrp">
-            <div v-for="task in interruptedTasks" :key="task.id" class="prow tall">
+            <div
+              v-for="task in interruptedTasks"
+              :key="task.id"
+              class="prow tall"
+              :class="{ selecting }"
+              @click="selecting && toggleSelected(task)"
+            >
+              <button
+                v-if="selecting"
+                class="selbox"
+                :class="{ on: isSelected(task) }"
+                :aria-label="isSelected(task) ? '取消选择' : '选择'"
+                @click.stop="toggleSelected(task)"
+              >
+                <Icon v-if="isSelected(task)" name="check" :size="14" />
+              </button>
               <div class="pcv">
                 <img :src="task.track.artwork" alt="" />
               </div>
@@ -248,8 +347,8 @@ function completedMeta(task: DownloadTask): string {
                   {{ task.track.artist }} · 已缓存 {{ formatSize(task.received) }}
                 </div>
               </div>
-              <button class="pretry" @click="retry(task)">重试</button>
-              <button class="pmore" aria-label="删除记录" @click="remove(task)">
+              <button v-if="!selecting" class="pretry" @click.stop="retry(task)">重试</button>
+              <button v-if="!selecting" class="pmore" aria-label="删除记录" @click.stop="remove(task)">
                 <Icon name="trash" :size="15" />
               </button>
             </div>
@@ -264,7 +363,22 @@ function completedMeta(task: DownloadTask): string {
             <button class="act" @click="playAll">全部播放</button>
           </div>
           <div class="pgrp">
-            <div v-for="task in completedTasks" :key="task.id" class="prow">
+            <div
+              v-for="task in completedTasks"
+              :key="task.id"
+              class="prow"
+              :class="{ selecting }"
+              @click="selecting && toggleSelected(task)"
+            >
+              <button
+                v-if="selecting"
+                class="selbox"
+                :class="{ on: isSelected(task) }"
+                :aria-label="isSelected(task) ? '取消选择' : '选择'"
+                @click.stop="toggleSelected(task)"
+              >
+                <Icon v-if="isSelected(task)" name="check" :size="14" />
+              </button>
               <div class="pcv sm">
                 <img :src="task.track.artwork" alt="" />
               </div>
@@ -276,10 +390,10 @@ function completedMeta(task: DownloadTask): string {
                 <div class="ptt2 truncate">{{ completedMeta(task) }}</div>
                 <p class="download-location" :title="task.path">{{ downloadLocation(task) }}<button v-if="isLegacyDownload(task)" :disabled="!!exporting" @click="exportOld(task)">{{ exporting===task.id ? '导出中…' : '导出' }}</button></p>
               </div>
-              <button class="ibtn" aria-label="播放" @click="play(task)">
+              <button v-if="!selecting" class="ibtn" aria-label="播放" @click.stop="play(task)">
                 <Icon name="play" :size="15" />
               </button>
-              <button class="pmore" aria-label="删除文件和记录" @click="remove(task)">
+              <button v-if="!selecting" class="pmore" aria-label="删除文件和记录" @click.stop="remove(task)">
                 <Icon name="trash" :size="15" />
               </button>
             </div>
@@ -304,6 +418,43 @@ function completedMeta(task: DownloadTask): string {
 
 <style scoped>
 .download-location{font-size:10px;line-height:1.5;color:var(--ink-3);margin:4px 0 0;overflow-wrap:anywhere;user-select:text}.download-location button{min-height:32px;padding:0 8px;color:var(--brand-strong);font-size:11px;margin-left:4px}
+
+.page-actions .textbtn {
+  min-height: 40px;
+  padding: 0 10px;
+  border-radius: 12px;
+  color: var(--brand-strong);
+  font-size: 12px;
+  font-weight: 600;
+}
+.page-actions .textbtn:disabled {
+  opacity: 0.38;
+}
+.page-actions .textbtn.danger {
+  color: var(--danger);
+}
+.selbox {
+  width: 26px;
+  height: 26px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  border: 1.5px solid var(--line-2);
+  background: var(--surface);
+  color: #fff;
+}
+.selbox.on {
+  border-color: var(--brand);
+  background: var(--brand);
+}
+.prow.selecting {
+  cursor: pointer;
+}
+.prow.selecting:active {
+  background: var(--surface-2);
+}
 
 .navrow {
   display: flex;

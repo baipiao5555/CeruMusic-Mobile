@@ -8,7 +8,13 @@ import { isWebDavTrack, resolveWebDavTrackSource } from '../sync/webdavMedia'
 export function providerForTrack(track: Track): ProviderHandle | undefined {
   const all = allProviders(true)
   const exact = all.find(p => p.providerId === track.providerId && p.pluginId === track.pluginId)
-  return exact || (!track.pluginId ? allProviders().find(p => p.providerId === track.providerId) : undefined)
+  if (exact) return exact
+  // Imported playlists keep the old plugin id after that plugin is disabled or
+  // uninstalled. Another running plugin for the same platform can still resolve
+  // the same provider track, so prefer the configured owner and then any other
+  // running source before giving up with "音源插件未启用".
+  return allProviders().find(p => p.providerId === track.providerId)
+    || all.find(p => p.providerId === track.providerId)
 }
 
 export interface TrackSource {

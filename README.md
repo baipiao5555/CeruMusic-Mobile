@@ -10,9 +10,9 @@
 
 ## 截图
 
-| 发现 | 搜索 | 播放 |
+| 推荐 | 搜索 | 播放 |
 | --- | --- | --- |
-| ![发现](docs/screenshots/01-discover.png) | ![搜索](docs/screenshots/02-search.png) | ![播放](docs/screenshots/04-player.png) |
+| ![推荐](docs/screenshots/01-discover.png) | ![搜索](docs/screenshots/02-search.png) | ![播放](docs/screenshots/04-player.png) |
 
 | 歌词 | 我的 | 歌单 |
 | --- | --- | --- |
@@ -22,9 +22,9 @@
 | --- | --- | --- |
 | ![设置](docs/screenshots/08-settings.png) | ![插件](docs/screenshots/09-plugins.png) | ![更新](docs/screenshots/10-update.png) |
 
-| 边听边逛 | 本机音乐 |
-| --- | --- |
-| ![连续播放](docs/screenshots/03-discover-playing.png) | ![本机音乐](docs/screenshots/11-local.png) |
+| 边听边逛 |
+| --- |
+| ![边听边逛](docs/screenshots/03-discover-playing.png) |
 
 ## 功能
 

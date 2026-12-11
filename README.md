@@ -4,9 +4,9 @@
 
 - 仓库：https://github.com/baipiao5555/CeruMusic-Mobile
 - 下载：https://github.com/baipiao5555/CeruMusic-Mobile/releases
-- 当前版本：**v2.6.14**
+- 当前版本：**v2.8.8**（[Release](https://github.com/baipiao5555/CeruMusic-Mobile/releases/tag/v2.8.8)）
 
-澜音本身只提供插件运行框架和播放器，不存储、不提供任何音乐文件。支持自行安装澜音 v2 插件或洛雪 LX 音源；LX 模式由应用查询歌曲目录，播放地址由音源脚本解析。
+澜音本身只提供插件运行框架和播放器，不存储、不提供任何音乐文件。支持自行安装澜音 v2 / v3 插件、洛雪 LX 或 MusicFree 音源；LX 模式由应用查询歌曲目录，播放地址由音源脚本解析。澜音 v3 与 v2 分开解析、分开沙箱运行，不会把一种插件误当成另一种执行。
 
 ## 截图
 
@@ -30,8 +30,10 @@
 
 **音源**
 
-- 从链接或本地文件安装澜音 v2 插件、洛雪 LX 脚本，支持启用/停用、卸载和链接更新；v2 插件继续支持配置与签名校验
+- 从链接或本地文件安装澜音 v2 / v3 插件、洛雪 LX 脚本或 MusicFree 音源，支持启用/停用、卸载和链接更新；v2 插件继续支持配置与签名校验
+- 澜音 v3：独立 `ceru3` 格式、独立 iframe 沙箱与 Host，支持 `provides.providers` 的搜索、取链、歌词、网络权限、配置与存储；v3 自定义页面、账号登录、Guest、Socket、歌单导入器暂未接入手机版
 - 洛雪兼容：按脚本实际声明提供酷我、酷狗、QQ、网易云、咪咕平台，保留歌曲 ID、音质哈希、歌词和封面；同平台可选择具体插件，已有歌曲优先使用原插件
+- 播放失败自动换源：先尝试当前平台所有运行中的音源，再切换到其他平台；原插件被停用或卸载后也会按同平台自动回退
 
 **发现与搜索**
 
@@ -45,7 +47,8 @@
 
 - 队列、上一首/下一首、随机/单曲循环/列表循环、进度拖动
 - 播放缓存：边播边存到本机（512 MB LRU），重听不再走流量；可在设置里开关与一键清理
-- 下载：原生流式下载到应用专属目录，实时进度、断点重下、取消、失败重试、下载管理页；下载完成的歌直接读本地文件，可离线播放
+- 下载：原生流式下载到应用专属目录，实时进度、断点重下、取消、失败重试、下载管理页；支持选择/全选/删除所选，失败记录与已完成文件分开处理；下载完成的歌直接读本地文件，可离线播放
+- 锁屏与后台：播放中途失败会尝试较低音质或切换音源；播放进度长时间不推进时由看门狗触发恢复
 - 本机音乐：扫描系统媒体库并直接播放手机里的歌，支持搜索、播放全部、拖动进度；不复制文件，也不占用播放缓存
 - 音质：自动选择可用最高音质，也可手动选标准、超高、无损、高清臻音、全景环绕、超清母带等插件支持的档位
 - 播放页设置面板：播放速度、歌词字号、歌词偏移（±0.5s）、显示翻译、定时停止、下载当前歌曲
@@ -93,6 +96,9 @@
 ```
 src/
   core/plugin/          插件产物解析、iframe 沙箱、Host RPC、网络访问
+  core/plugin/v3.ts     澜音 v3 清单解析与兼容映射
+  core/plugin/v3-sandbox.ts  澜音 v3 独立 iframe 沙箱
+  core/plugin/v3-host.ts    澜音 v3 Host RPC、权限与服务桥
   core/playback/        音频播放、队列、歌词、历史、插件音源解析
   core/lyrics/          云歌词匹配、逐字时间轴、原生歌词负载
   core/cache/           播放缓存（本机 HTTP 代理 + 本地直出）
@@ -111,10 +117,10 @@ android/.../IslandLyricNotifier.java    系统实时通知与 HyperOS 焦点通�
 android/.../AudioCacheServer.java       本机 HTTP 服务：播放缓存 + 本机音乐直出（支持 Range）
 android/.../LocalMediaPlugin.java       MediaStore 扫描与权限
 android/                Capacitor Android 工程 + 下载/安装/通知插件
-public/plugin-runtime/  构建时从 @shiqianjiang/ceru-plugin-core 复制（不纳入版本库）
+public/plugin-runtime/  构建时复制 v2 运行时；public/plugin-runtime/v3/ 独立复制 v3 运行时（不纳入版本库）
 ```
 
-v2 插件继续使用官方 `sandbox.js` 与隔离 iframe。洛雪脚本在受限 Worker 中执行，不能访问主界面、修改宿主设置或直接发起网络请求；两者通过 `postMessage` 与 Host 通信，由 Host 检查权限和网络地址。
+v2 插件继续使用官方 `sandbox.js` 与隔离 iframe；v3 使用单独的 `v3/sandbox.js` 和 `V3PluginHost`，不复用 v2 运行时。洛雪脚本在受限 Worker 中执行，不能访问主界面、修改宿主设置或直接发起网络请求；三者通过 `postMessage` 与 Host 通信，由 Host 检查权限和网络地址。
 
 ## 构建
 
@@ -150,7 +156,7 @@ gradlew.bat assembleRelease
 ```bash
 npm run release
 npm run release -- --dry-run          # 只打印步骤
-npm run release -- --version 2.6.15
+npm run release -- --version 2.8.9
 ```
 
 发版说明放在 `docs/release-v<版本>.md`，可用 `<!-- SHA256 -->` 和 `<!-- SIZE -->` 占位，脚本会回填。
@@ -194,12 +200,13 @@ node scripts/test-network-policy.mjs
 
 ## 插件安全策略
 
-- 接受澜音 v2 单文件产物（`exports.manifest` / `exports.activate`）和带元信息的洛雪 LX 脚本
+- 接受澜音 v2 单文件产物（`exports.manifest` / `exports.activate`）、澜音 v3 产物（`manifestVersion: 3`）和带元信息的洛雪 LX 脚本
 - 安装预览静态读取清单或脚本头，确认启用后才在隔离环境执行代码
 - 权限在安装确认页展示；插件首次使用未授权能力时会再次请求
 - 插件网络请求仅允许 `http`/`https` 公网地址；明确拒绝 localhost、回环、私有与保留地址
 - 响应体限制 16 MB，请求超时 60 秒，重定向最多 5 次
 - 插件逻辑与主界面隔离；洛雪 Worker 禁止直接联网，宿主桥接仅开放网络、权限查询和提示等必要接口
+- 澜音 v3 在独立沙箱中运行，v2/v3 的清单解析、运行时和 Host 不共用；v3 未接入的页面、账号、Guest、Socket 与导入器会明确拒绝
 - 下载器对每一跳重定向都重新解析域名并做同样的公网校验，跨域重定向会丢弃 Authorization、Cookie 等敏感请求头
 - 应用内更新只从本仓库 GitHub Release 的 HTTPS 地址下载 APK，同样经过下载器的逐跳校验；安装时通过 FileProvider 把文件交给系统安装器，不接受任意路径
 - 本机音乐只读系统媒体库：扫描不写入、不修改文件，播放经本机回环服务输出
@@ -212,6 +219,7 @@ node scripts/test-network-policy.mjs
 - 社区、AI、一起听、播放设置云同步
 - 本机音乐的标签编辑、DLNA
 - 插件提供的 Web/Native Surface 页面（插件只作为音源使用）
+- 澜音 v3 的自定义页面、账号登录页、Guest 子插件、Socket 与歌单导入器
 - 部分插件服务接口（房间、设备等）会返回「手机版暂不支持」
 
 说明：

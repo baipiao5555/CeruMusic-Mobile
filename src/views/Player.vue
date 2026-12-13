@@ -25,8 +25,11 @@ import {
   setSleepTimer,
   sleepAfterCurrentTrack,
   updateActiveLyric,
-  refreshBackgroundLyrics
+  refreshBackgroundLyrics,
+  applyLyricsSelection,
+  resetLyricsToAuto
 } from '@/core/playback/player'
+import { searchCloudLyricCandidates, type CloudLyricsResult } from '@/core/lyrics/cloud'
 import { isFavorite, toggleFavorite } from '@/core/library'
 import { sungCharCount } from '@/core/lyrics/timeline'
 import { settingsState, updateSettings } from '@/core/settings'
@@ -54,6 +57,12 @@ watch(showLyrics, value => { themeBackgroundScene.value = value ? 'lyrics' : 'pl
 const lyricUi = ref(true)
 let lyricUiTimer: ReturnType<typeof setTimeout> | undefined
 const showQuality = ref(false)
+const showLyricSearch = ref(false)
+const lyricSearchTitle = ref('')
+const lyricSearchArtist = ref('')
+const lyricCandidates = ref<CloudLyricsResult[]>([])
+const lyricSearching = ref(false)
+const lyricSearchError = ref('')
 const playlistTrack = ref<Track | null>(null)
 function addCurrentToPlaylist(): void {
   if (!track.value) return
@@ -251,6 +260,49 @@ function openLyrics(): void {
   setTimeout(scheduleLyricScroll, 120)
 }
 
+function openLyricSearch(): void {
+  const current = track.value
+  if (!current) return
+  lyricSearchTitle.value = current.title
+  lyricSearchArtist.value = current.artist || ''
+  lyricCandidates.value = []
+  lyricSearchError.value = ''
+  showLyricSearch.value = true
+  void runLyricSearch()
+}
+
+async function runLyricSearch(): Promise<void> {
+  const current = track.value
+  if (!current || lyricSearching.value) return
+  lyricSearching.value = true
+  lyricSearchError.value = ''
+  try {
+    const target: Track = {
+      ...current,
+      title: lyricSearchTitle.value.trim() || current.title,
+      artist: lyricSearchArtist.value.trim()
+    }
+    lyricCandidates.value = await searchCloudLyricCandidates(target)
+    if (!lyricCandidates.value.length) lyricSearchError.value = '没有找到同步歌词，可以改一下歌名或歌手再搜。'
+  } catch (error: any) {
+    lyricSearchError.value = error?.message || '歌词搜索失败'
+  } finally {
+    lyricSearching.value = false
+  }
+}
+
+function useLyricCandidate(candidate: CloudLyricsResult): void {
+  applyLyricsSelection({ source: candidate.source, lines: candidate.lines })
+  showLyricSearch.value = false
+  notify(`已使用 ${candidate.source} 歌词`)
+}
+
+async function restoreAutoLyrics(): Promise<void> {
+  showLyricSearch.value = false
+  await resetLyricsToAuto()
+  notify('已恢复自动匹配歌词')
+}
+
 function setStatusBarVisible(visible: boolean): void {
   if (!Capacitor.isNativePlatform()) return
   void (visible ? StatusBar.show() : StatusBar.hide()).catch(() => undefined)
@@ -258,7 +310,7 @@ function setStatusBarVisible(visible: boolean): void {
 
 /** 隐藏顶部/底部控件和状态栏，只留歌词。 */
 function putLyricsToSleep(): void {
-  if (!showLyrics.value || showQueue.value || showQuality.value || showSettings.value || playlistTrack.value) return
+  if (!showLyrics.value || showQueue.value || showQuality.value || showSettings.value || showLyricSearch.value || playlistTrack.value) return
   lyricUi.value = false
   setStatusBarVisible(false)
 }
@@ -396,8 +448,8 @@ watch(track, (value) => {
     void router.replace('/')
   }
 })
-watch(() => [showQueue.value, showQuality.value, showSettings.value, playlistTrack.value], () => {
-  if (showQueue.value || showQuality.value || showSettings.value || playlistTrack.value) cancelPlayerMorph()
+watch(() => [showQueue.value, showQuality.value, showSettings.value, showLyricSearch.value, playlistTrack.value], () => {
+  if (showQueue.value || showQuality.value || showSettings.value || showLyricSearch.value || playlistTrack.value) cancelPlayerMorph()
   if (showLyrics.value) pokeLyrics()
 })
 watch(() => route.query.panel, (panel) => {
@@ -596,6 +648,9 @@ onUnmounted(() => {
           <span class="truncate">{{ track.artist || '未知歌手' }}</span>
         </div>
         <div class="ly-head-actions">
+          <button class="ly-round" aria-label="搜索并选择歌词" @click.stop="openLyricSearch">
+            <Icon name="search" :size="20" />
+          </button>
           <button class="ly-round" aria-label="播放设置与定时" @click.stop="openSettings">
             <Icon name="timer" :size="20" />
           </button>
@@ -643,13 +698,14 @@ onUnmounted(() => {
         <div v-else class="ly-empty">
           <div class="p-head-k">{{ playerState.lyricsLoading ? '正在加载歌词…' : '暂无歌词' }}</div>
           <p class="meta mt8">可以从音源重新匹配，或换一个歌词更全的版本。</p>
-          <button
-            v-if="!playerState.lyricsLoading"
-            class="btn btn-tint btn-sm mt16"
-            @click="matchLyricsOnline()"
-          >
-            <Icon name="search" :size="15" /> 在线匹配歌词
-          </button>
+          <div v-if="!playerState.lyricsLoading" class="row g8 mt16">
+            <button class="btn btn-tint btn-sm" @click="matchLyricsOnline()">
+              <Icon name="search" :size="15" /> 在线匹配歌词
+            </button>
+            <button class="btn btn-ghost btn-sm" @click="openLyricSearch">
+              <Icon name="list" :size="15" /> 选择歌词版本
+            </button>
+          </div>
         </div>
       </div>
 
@@ -890,6 +946,55 @@ onUnmounted(() => {
             <Icon name="download" :size="17" /> 下载当前歌曲
           </button>
         </div>
+        </div>
+      </div>
+    </transition>
+
+    <!-- 重新搜索并选择歌词版本 -->
+    <transition name="sheet-pop">
+      <div v-if="showLyricSearch" class="sheet-mask lyric-search-mask" @click.self="showLyricSearch = false">
+        <div class="scrim" @click="showLyricSearch = false" />
+        <div class="sheet lyric-search-sheet" role="dialog" aria-modal="true" aria-label="选择歌词版本" @keydown.esc="showLyricSearch = false">
+          <div class="grab" />
+          <div class="sh-head">
+            <div>
+              <div class="sh-title">选择歌词版本</div>
+              <div class="meta">搜索后可手动选择；选择会记住，换歌再回来仍生效</div>
+            </div>
+            <button class="iconbtn quiet" aria-label="关闭歌词搜索" @click="showLyricSearch = false">
+              <Icon name="close" :size="20" />
+            </button>
+          </div>
+          <div class="lyric-search-fields">
+            <label>
+              <span>歌名</span>
+              <input v-model="lyricSearchTitle" type="search" aria-label="歌词搜索歌名" @keyup.enter="runLyricSearch" />
+            </label>
+            <label>
+              <span>歌手</span>
+              <input v-model="lyricSearchArtist" type="search" aria-label="歌词搜索歌手" @keyup.enter="runLyricSearch" />
+            </label>
+            <button class="btn btn-primary btn-sm" :disabled="lyricSearching" @click="runLyricSearch">
+              <Icon name="search" :size="15" />{{ lyricSearching ? '搜索中…' : '搜索' }}
+            </button>
+          </div>
+          <p v-if="lyricSearchError" class="notice" role="status">{{ lyricSearchError }}</p>
+          <div v-if="lyricSearching" class="lyric-search-loading"><span class="loading-dots"><i /><i /><i /></span>正在搜索 LrcLib / QQ音乐 / 网易云…</div>
+          <div v-else-if="lyricCandidates.length" class="lyric-candidate-list">
+            <button v-for="(candidate, index) in lyricCandidates" :key="index" class="lyric-candidate" @click="useLyricCandidate(candidate)">
+              <span class="lyric-candidate-copy">
+                <strong>{{ candidate.title || track?.title || '未命名歌词' }}</strong>
+                <small>{{ candidate.artist || '未知歌手' }}<template v-if="candidate.album"> · {{ candidate.album }}</template></small>
+                <small>{{ candidate.source }} · 匹配度 {{ Math.round(candidate.score) }} · {{ candidate.lines.length }} 行</small>
+                <span class="lyric-candidate-preview">{{ candidate.lines.slice(0, 2).map(line => line.text).join(' / ') }}</span>
+              </span>
+              <span class="btn btn-tonal btn-sm">使用</span>
+            </button>
+          </div>
+          <p v-else-if="!lyricSearching && !lyricSearchError" class="notice">输入歌名和歌手后点搜索。</p>
+          <div class="lyric-search-foot">
+            <button class="btn btn-ghost btn-block" @click="restoreAutoLyrics">恢复自动匹配歌词</button>
+          </div>
         </div>
       </div>
     </transition>
@@ -1215,4 +1320,21 @@ onUnmounted(() => {
     padding-top: 2px;
   }
 }
+
+.lyric-search-mask { z-index: 1000; background: rgba(4, 12, 9, .58); -webkit-backdrop-filter: blur(5px); backdrop-filter: blur(5px); }
+.lyric-search-mask .scrim { background: transparent; -webkit-backdrop-filter: none; backdrop-filter: none; }
+.lyric-search-sheet { position: relative; z-index: 1001; width: min(100%, 620px); max-height: 82vh; max-height: 82dvh; overflow: auto; overscroll-behavior: contain; padding: 8px 18px calc(16px + var(--safe-bottom)); background: var(--surface); color: var(--ink); box-shadow: 0 -18px 50px #0006; }
+.lyric-search-fields { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr) auto; gap: 8px; align-items: end; margin: 4px 0 12px; }
+.lyric-search-fields label { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.lyric-search-fields label > span { font-size: 11px; color: var(--ink-3); }
+.lyric-search-fields input { min-height: 42px; padding: 0 11px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink); font-size: 13px; }
+.lyric-search-loading { display: flex; align-items: center; gap: 9px; padding: 18px 2px; color: var(--ink-3); font-size: 12px; }
+.lyric-candidate-list { display: flex; flex-direction: column; gap: 8px; margin: 4px 0 12px; }
+.lyric-candidate { display: flex; align-items: center; gap: 10px; width: 100%; padding: 11px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); text-align: left; }
+.lyric-candidate-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.lyric-candidate-copy strong { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lyric-candidate-copy small { color: var(--ink-3); font-size: 11px; line-height: 1.4; }
+.lyric-candidate-preview { color: var(--ink-2); font-size: 11px; line-height: 1.5; margin-top: 2px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.lyric-search-foot { padding-top: 4px; }
+@media(max-width: 420px) { .lyric-search-fields { grid-template-columns: 1fr; } .lyric-search-fields .btn { width: 100%; } }
 </style>

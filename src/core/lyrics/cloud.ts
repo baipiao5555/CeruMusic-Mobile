@@ -390,6 +390,37 @@ async function fetchNetEase(track: Track): Promise<CloudLyricsResult[]> {
   }
 }
 
+/** All synced lyric candidates, newest search first, sorted by raw match score. */
+export async function searchCloudLyricCandidates(track: Track): Promise<CloudLyricsResult[]> {
+  const settled = await Promise.allSettled([
+    fetchQQ(track),
+    fetchLrcLib(track),
+    fetchNetEase(track)
+  ])
+  const seen = new Set<string>()
+  const results: CloudLyricsResult[] = []
+  for (const item of settled) {
+    if (item.status !== 'fulfilled') continue
+    for (const result of item.value) {
+      if (!result.lines.length) continue
+      const first = result.lines[0]
+      const key = [
+        result.source,
+        result.title ?? '',
+        result.artist ?? '',
+        result.album ?? '',
+        result.lines.length,
+        first?.startTimeMs ?? 0,
+        first?.text ?? ''
+      ].join('|')
+      if (seen.has(key)) continue
+      seen.add(key)
+      results.push(result)
+    }
+  }
+  return results.sort((a, b) => b.score - a.score).slice(0, 30)
+}
+
 /** Search LrcLib, QQ Music and NetEase, then return the best matching synced lyrics. */
 export async function matchCloudLyrics(
   track: Track,
@@ -399,13 +430,7 @@ export async function matchCloudLyrics(
   if (!force && lyricCache.has(key)) return lyricCache.get(key) ?? null
 
   const hasCjk = /[\u3400-\u9fff]/.test(`${track.title} ${track.artist}`)
-  const settled = await Promise.allSettled([
-    fetchQQ(track),
-    fetchLrcLib(track),
-    fetchNetEase(track)
-  ])
-  const results = settled.flatMap((item) => (item.status === 'fulfilled' ? item.value : []))
-  const ranked = results
+  const ranked = (await searchCloudLyricCandidates(track))
     .filter((item) => item.score >= MIN_SCORE)
     .map((item) => {
       const chineseSource = item.source === 'QQ音乐' || item.source === '网易云'

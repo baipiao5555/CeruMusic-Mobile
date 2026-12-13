@@ -24,7 +24,7 @@ import { authState, handleAuthCallback, initAuth } from '@/core/auth'
 import { initDownloads } from '@/core/downloads'
 import { registerDownloadHostHooks } from '@/core/downloadHost'
 import { canAutoPromptUpdate, checkForUpdate, markAutoUpdatePromptShown, updateState } from '@/core/updater'
-import { initPlayer, registerPlayerHostHooks, restorePlayer, currentTrack, resume, pause, next, previous, seek, refreshBackgroundLyrics, applyPlaybackRate, savePlaybackState } from '@/core/playback/player'
+import { initPlayer, registerPlayerHostHooks, restorePlayer, currentTrack, resume, pause, next, previous, seek, refreshBackgroundLyrics, applyPlaybackRate, savePlaybackState, recoverStalledPlayback } from '@/core/playback/player'
 import { onMediaAction, stopBackgroundAudio } from '@/core/native/backgroundAudio'
 import { runBackGuard } from '@/core/native/backGuard'
 import { resolveBackAction } from '@/core/navigation/backNav'
@@ -386,6 +386,7 @@ onMounted(async () => {
     else if (action === 'pause') pause()
     else if (action === 'next') void next()
     else if (action === 'previous') void previous()
+    else if (action === 'stalled') recoverStalledPlayback()
     else if (action.startsWith('seek:')) seek(Number(action.slice(5)) / 1000)
     else if (action === 'stop') {
       pause()

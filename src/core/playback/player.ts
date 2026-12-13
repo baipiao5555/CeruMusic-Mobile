@@ -26,7 +26,7 @@ import { cachedAudioUrl } from '../cache/audioCache'
 import { logEvent } from '../logs'
 import { isWebDavTrack } from '../sync/webdavMedia'
 import { qualityLabel } from '../quality'
-import { platformId, sourcesOf, sameRecording, sourceKey, sourceLabel, withSources } from '../trackGrouping'
+import { platformId, sameFallbackRecording, sourcesOf, sourceKey, sourceLabel, withSources } from '../trackGrouping'
 
 export type { Track } from '../track'
 export { toTrack }
@@ -617,11 +617,18 @@ function fallbackProviderOrder(track: Track, attempted: Set<string>): ProviderHa
   )
   const targetPlatform = platformId(track.providerId)
   const owner = pluginState.selectedSourcePlugin[track.providerId]
+  const failedPlugin = track.pluginId ?? ''
   const selectedRank = new Map(searchProviders().map((provider, index) => [sourceKey(provider), index]))
   return eligible.sort((left, right) => {
     const leftSame = platformId(left.providerId) === targetPlatform ? 0 : 1
     const rightSame = platformId(right.providerId) === targetPlatform ? 0 : 1
     if (leftSame !== rightSame) return leftSame - rightSame
+    // A dead plugin often registers several platforms. Keep the same-platform
+    // rule, but let other plugins on that platform answer first so a dead
+    // server cannot hold up every fallback step.
+    const leftFailed = failedPlugin && left.pluginId === failedPlugin ? 1 : 0
+    const rightFailed = failedPlugin && right.pluginId === failedPlugin ? 1 : 0
+    if (leftFailed !== rightFailed) return leftFailed - rightFailed
     if (leftSame === 0) {
       const leftOwner = owner && left.pluginId === owner ? 0 : 1
       const rightOwner = owner && right.pluginId === owner ? 0 : 1
@@ -642,7 +649,7 @@ async function findFallbackTrack(track: Track, attempted: Set<string>, searched:
   const knownSame = known.filter((source) => platformId(source.providerId) === targetPlatform)
   const knownOther = known.filter((source) => platformId(source.providerId) !== targetPlatform)
   for (const source of [...knownSame, ...knownOther]) {
-    if (eligible.some(p=>p.pluginId===source.pluginId&&p.providerId===source.providerId) && sameRecording(track,source)) {
+    if (eligible.some(p=>p.pluginId===source.pluginId&&p.providerId===source.providerId) && sameFallbackRecording(track,source)) {
       return withSources(source,known)
     }
   }
@@ -652,7 +659,7 @@ async function findFallbackTrack(track: Track, attempted: Set<string>, searched:
     const controller = new AbortController(), timer = setTimeout(()=>controller.abort(),12_000)
     try {
       const page = await invokeProvider(provider,'tracks.search',[{query:`${track.title} ${track.artist}`.trim(),kinds:['track'],filters:{},limit:10}],controller.signal)
-      const candidate = (page?.items || []).filter((x:any)=>x.ref?.kind==='track').map((x:any)=>toTrack(x,provider)).find((t:Track)=>sameRecording(track,t))
+      const candidate = (page?.items || []).filter((x:any)=>x.ref?.kind==='track').map((x:any)=>toTrack(x,provider)).find((t:Track)=>sameFallbackRecording(track,t))
       if (candidate) return withSources(candidate,[...known,candidate])
     } catch { /* This source failed this lookup; continue without looping back to it. */ }
     finally { clearTimeout(timer) }
@@ -845,6 +852,24 @@ async function recoverFromAudioFailure(reason = ''): Promise<void> {
   } finally {
     failureRecoveryRunning = false
   }
+}
+
+/**
+ * Native background watchdog entry point. WebView timers are throttled while
+ * the screen is off, so the media service asks us to re-check instead of
+ * switching sources blindly. Only recover when the media clock really stopped.
+ */
+export function recoverStalledPlayback(): void {
+  if (!audio || !playerState.playing || startPending || awaitingLoad) return
+  const position = Number.isFinite(audio.currentTime) ? audio.currentTime : playerState.currentTime
+  if (Math.abs(position - lastWatchdogPosition) >= 0.75) {
+    lastWatchdogPosition = position
+    lastWatchdogAdvanceAt = Date.now()
+    return
+  }
+  if (Date.now() - lastWatchdogAdvanceAt < 30_000) return
+  logEvent('warn', 'PLAYER', '后台播放进度停滞，尝试切换音质或音源', `position=${position.toFixed(1)}s`)
+  void recoverFromAudioFailure('后台播放进度停滞')
 }
 
 export async function playTracks(tracks: Track[], index = 0): Promise<void> {

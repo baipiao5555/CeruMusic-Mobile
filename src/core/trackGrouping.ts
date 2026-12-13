@@ -24,6 +24,20 @@ export function sameRecording(a: Track, b: Track): boolean {
   if (a.durationMs > 0 && b.durationMs > 0) return Math.abs(a.durationMs-b.durationMs) <= 8000
   return Boolean(normalize(a.album) && normalize(a.album) === normalize(b.album))
 }
+/**
+ * Fallback matching is deliberately looser than grouping: a source that
+ * cannot play should still hand over to an exact title/performer match when
+ * one side has no duration or album. Do not use this for queue grouping.
+ */
+export function sameFallbackRecording(a: Track, b: Track): boolean {
+  if (sameRecording(a, b)) return true
+  if (['local','webdav'].includes(a.pluginId) || ['local','webdav'].includes(b.pluginId)) return false
+  const title = normalize(a.title)
+  const performer = artist(a.artist)
+  if (!title || title !== normalize(b.title) || !performer || /未知|unknown/.test(performer) || performer !== artist(b.artist)) return false
+  if (!a.durationMs || !b.durationMs) return true
+  return Math.abs(a.durationMs - b.durationMs) <= 8000
+}
 function flat(track: Track): Track { const { alternatives: _sources, ...copy } = track; return copy }
 export function sourcesOf(track: Track): Track[] {
   const seen = new Set<string>()

@@ -4,7 +4,7 @@
 
 - 仓库：https://github.com/baipiao5555/CeruMusic-Mobile
 - 下载：https://github.com/baipiao5555/CeruMusic-Mobile/releases
-- 当前版本：**v2.9.0**（[Release](https://github.com/baipiao5555/CeruMusic-Mobile/releases/tag/v2.9.0)）
+- 当前版本：**v2.9.1**（[Release](https://github.com/baipiao5555/CeruMusic-Mobile/releases/tag/v2.9.1)）
 
 澜音本身只提供插件运行框架和播放器，不存储、不提供任何音乐文件。支持自行安装澜音 v2 / v3 插件、洛雪 LX 或 MusicFree 音源；LX 模式由应用查询歌曲目录，播放地址由音源脚本解析。澜音 v3 与 v2 分开解析、分开沙箱运行，不会把一种插件误当成另一种执行。
 
@@ -61,6 +61,7 @@
 - 全屏歌词：上下控件自动隐藏进入沉浸态，点一下屏幕或按返回键唤出，数秒后再次隐藏
 - 云歌词：插件没有歌词时自动从 LrcLib / QQ音乐 / 网易云 匹配同步歌词与翻译；插件取词失败会先按歌名在同音源重搜，再回落云端
 - 系统歌词共享：通过 Lyricon Provider 与 ColorOS 锁屏 `lyricInfo` 元数据把歌词共享到状态栏、锁屏或车机；歌词负载带逐字时间，支持 HyperOS 实时通知与焦点通知两种卡片形态
+- vivo 原子随身听：导出 `MediaBrowserService` 并声明 vivo 协作服务，向 OriginOS 音乐卡提供播放控制、进度与 LRC 歌词；顶部原子岛歌词仍受 vivo 包名白名单限制
 - 设置项：歌词字号、歌词偏移、显示翻译、共享开关、是否共享翻译、岛歌词兼容
 
 **曲库**

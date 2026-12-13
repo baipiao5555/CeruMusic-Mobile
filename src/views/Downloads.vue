@@ -185,6 +185,25 @@ async function clearAll(): Promise<void> {
   } catch (error: any) { notify('部分文件未能删除：'+(error?.message || '请检查文件夹权限')) }
 }
 
+async function clearAllRecords(): Promise<void> {
+  if (!tasks.value.length) return
+  const ok = await confirmAction({
+    title: `清空全部 ${tasks.value.length} 条下载记录？`,
+    body: '已完成文件会一并删除；失败、取消和进行中的记录只从列表移除。',
+    confirmText: '全部清空',
+    danger: true
+  })
+  if (!ok) return
+  try {
+    await removeTasks(tasks.value.map(task => task.id), true)
+    selectedIds.value = []
+    selecting.value = false
+    notify('已清空下载记录')
+  } catch (error: any) {
+    notify('部分记录未能删除：' + (error?.message || '请检查文件夹权限'))
+  }
+}
+
 function queueHint(task: DownloadTask): string {
   if (task.status !== 'queued') return ''
   const position = queuePosition(task)
@@ -218,6 +237,7 @@ function completedMeta(task: DownloadTask): string {
         </div>
         <div class="page-actions">
           <button v-if="!selecting" class="textbtn" @click="toggleSelecting">选择</button>
+          <button v-if="!selecting && tasks.length" class="textbtn danger" @click="clearAllRecords">清空</button>
           <button v-else class="textbtn" @click="toggleSelectAll">
             {{ allSelected ? '取消全选' : '全选' }}
           </button>

@@ -17,9 +17,13 @@ import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.MediaMetadata;
+import android.media.MediaDescription;
+import android.media.browse.MediaBrowser;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
+import android.service.media.MediaBrowserService;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -54,7 +58,7 @@ import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-public class MediaPlaybackService extends Service {
+public class MediaPlaybackService extends MediaBrowserService {
     public static final String ACTION_START = "com.ceru.music.mobile.action.START";
     public static final String ACTION_UPDATE = "com.ceru.music.mobile.action.UPDATE";
     public static final String ACTION_PROGRESS = "com.ceru.music.mobile.action.PROGRESS";
@@ -67,6 +71,15 @@ public class MediaPlaybackService extends Service {
 
     private static final String CHANNEL_ID = "ceru_music_playback";
     private static final int NOTIFICATION_ID = 2301;
+    /** vivo OriginOS 原子随身听 / 锁屏音乐卡协议。 */
+    private static final String VIVO_SUPPORT_EVENT = "vivomusicmix.media.metadata.support_event";
+    private static final String VIVO_EXTRA_ACTION = "vivomusicmix.meida.extra.key.action";
+    private static final String VIVO_EXTRA_LYRIC = "vivomusicmix.extra.key.lyric";
+    private static final String VIVO_EXTRA_MEDIA_ID = "vivomusicmix.extra.key.meidia_id";
+    private static final String VIVO_ACTION_LRC = "vivomusicmix.extra.lrc_change";
+    private static final String VIVO_FRAME = "ceru.vivo.frame";
+    /** 播放控制 / 歌曲信息 / 封面 / 歌词 / seek / 锁屏。循环按钮未实现，不上报。 */
+    private static final long VIVO_SUPPORT_EVENTS = 1L | 2L | 4L | 8L | 16L | 64L;
     /**
      * Lyricon 位置刷新节拍，以及读取间隔。
      * 必须跟 ProviderConstants.DEFAULT_POSITION_UPDATE_INTERVAL（41ms）对齐：
@@ -181,6 +194,14 @@ public class MediaPlaybackService extends Service {
     private long position = 0;
     private long positionBaseRealtime = 0;
     private long duration = 0;
+    /** JS progress reports; a stalled media clock stops changing this position. */
+    private long lastProgressReportAt = 0;
+    private long lastProgressReportPosition = -1;
+    private long lastStallNoticeAt = 0;
+    private long lastVivoPublishAt = 0;
+    private int vivoFrame = 0;
+    private static final long STALL_TIMEOUT_MS = 60_000L;
+    private static final long STALL_NOTICE_INTERVAL_MS = 120_000L;
     /** 当前曲目标识：换歌时进度必须重置，不能被「stale progress」守卫吞掉。 */
     private String songKey = "";
 
@@ -222,6 +243,19 @@ public class MediaPlaybackService extends Service {
         @Override
         public void run() {
             if (!playing) return;
+            long now = SystemClock.elapsedRealtime();
+            if (lastProgressReportAt > 0 && now - lastProgressReportAt >= STALL_TIMEOUT_MS
+                    && now - lastStallNoticeAt >= STALL_NOTICE_INTERVAL_MS) {
+                lastStallNoticeAt = now;
+                recordDiagnostic("stall", "no progress for " + (now - lastProgressReportAt) + "ms");
+                // The WebView may be timer-throttled in the background; ask it to
+                // verify the media clock and switch sources only if it really stopped.
+                emit("stalled");
+            }
+            if (lyricsEnabled && !lyricLines.isEmpty()
+                    && now - lastVivoPublishAt >= 10_000L) {
+                publishVivoLyrics();
+            }
             updatePlaybackState();
             mainHandler.postDelayed(this, 1000);
         }
@@ -300,12 +334,42 @@ public class MediaPlaybackService extends Service {
             }
 
             @Override
+            public void onPlayFromMediaId(String id, Bundle extras) {
+                emit("play");
+            }
+
+            @Override
             public void onStop() {
                 emit("stop");
             }
         });
+        setSessionToken(mediaSession.getSessionToken());
         mediaSession.setActive(true);
         registerReceiver(noisyReceiver, new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY));
+    }
+
+    /** vivo MusicWidgetMix / 系统媒体浏览器从这里取会话 token 和列表。 */
+    @Override
+    public BrowserRoot onGetRoot(String clientPackageName, int clientUid, Bundle rootHints) {
+        return new BrowserRoot("ceru_root", null);
+    }
+
+    @Override
+    public void onLoadChildren(String parentId, Result<List<MediaBrowser.MediaItem>> result) {
+        List<MediaBrowser.MediaItem> items = new ArrayList<>();
+        if (mediaId != null && !mediaId.isEmpty() && title != null && !title.isEmpty()) {
+            Bundle page = new Bundle();
+            page.putBoolean("vivomusicmix_key_has_more", false);
+            page.putInt("vivomusicmix_key_media_page", 1);
+            MediaDescription description = new MediaDescription.Builder()
+                    .setMediaId(mediaId)
+                    .setTitle(title)
+                    .setSubtitle(artist)
+                    .setExtras(page)
+                    .build();
+            items.add(new MediaBrowser.MediaItem(description, MediaBrowser.MediaItem.FLAG_PLAYABLE));
+        }
+        result.sendResult(items);
     }
 
     @Override
@@ -341,6 +405,7 @@ public class MediaPlaybackService extends Service {
                     recordDiagnostic("progress", message);
                 }
                 if (intent.hasExtra("duration")) duration = intent.getLongExtra("duration", duration);
+                noteProgressPosition(position);
                 if (intent.hasExtra("islandCompat")) {
                     boolean nextCompat = intent.getBooleanExtra("islandCompat", islandCompat);
                     if (nextCompat != islandCompat) {
@@ -365,6 +430,8 @@ public class MediaPlaybackService extends Service {
                 if (intent.hasExtra("duration")) duration = intent.getLongExtra("duration", duration);
                 takeSongKey(intent);
             }
+            lastProgressReportPosition = position;
+            lastProgressReportAt = SystemClock.elapsedRealtime();
             recordDiagnostic("seek", "position=" + position + " duration=" + duration);
             updatePlaybackState();
             updateTicker();
@@ -414,6 +481,11 @@ public class MediaPlaybackService extends Service {
                 Log.d("CeruLyrics", message);
                 recordDiagnostic("progress", message);
             }
+            noteProgressPosition(position);
+            if (ACTION_START.equals(action) || songChanged || ACTION_TOGGLE.equals(action)) {
+                lastProgressReportPosition = position;
+                lastProgressReportAt = SystemClock.elapsedRealtime();
+            }
         }
 
         if (ACTION_TOGGLE.equals(action)) {
@@ -444,6 +516,24 @@ public class MediaPlaybackService extends Service {
         position = Math.max(0, value);
         if (duration > 0) position = Math.min(position, duration);
         positionBaseRealtime = SystemClock.elapsedRealtime();
+    }
+
+    /**
+     * Tracks whether the WebView media clock is actually moving. Repeated
+     * progress intents with the same position mean the stream stalled even if
+     * the JS timer still fires occasionally.
+     */
+    private void noteProgressPosition(long next) {
+        long now = SystemClock.elapsedRealtime();
+        if (!playing) {
+            lastProgressReportAt = now;
+            lastProgressReportPosition = next;
+            return;
+        }
+        if (lastProgressReportPosition < 0 || Math.abs(next - lastProgressReportPosition) >= 200) {
+            lastProgressReportPosition = next;
+            lastProgressReportAt = now;
+        }
     }
 
     /**
@@ -703,6 +793,7 @@ public class MediaPlaybackService extends Service {
             clearLyriconSong();
         }
         updateMetadata();
+        publishVivoLyrics();
         updatePlaybackState();
         refreshNotification();
         refreshIsland();
@@ -945,6 +1036,44 @@ public class MediaPlaybackService extends Service {
         }
     }
 
+    /** vivo 原子随身听 / 锁屏卡片按 LRC 文本读歌词，时间戳是两位百分秒。 */
+    private String buildVivoLrc() {
+        StringBuilder lrc = new StringBuilder();
+        for (LyricLineData line : lyricLines) {
+            lrc.append('[').append(vivoTimestamp(line.start)).append(']')
+                    .append(singleLine(line.text)).append('\n');
+        }
+        return lrc.toString();
+    }
+
+    private static String vivoTimestamp(long timeMs) {
+        long centis = Math.max(0, timeMs) / 10L;
+        long minutes = centis / 6000L;
+        long seconds = (centis / 100L) % 60L;
+        long hundredths = centis % 100L;
+        return String.format(Locale.ROOT, "%02d:%02d.%02d", minutes, seconds, hundredths);
+    }
+
+    /**
+     * vivo 的协作控制器读 MediaSession extras，且只在 Bundle 内容变化时回调。
+     * 带一个递增帧号，既避免每次 setExtras 被系统去重，也方便它在重绘后重新取歌词。
+     */
+    private void publishVivoLyrics() {
+        if (mediaSession == null) return;
+        String lrc = lyricsEnabled && !lyricLines.isEmpty() ? buildVivoLrc() : "";
+        try {
+            Bundle extras = new Bundle();
+            extras.putString(VIVO_EXTRA_ACTION, VIVO_ACTION_LRC);
+            extras.putString(VIVO_EXTRA_LYRIC, lrc);
+            extras.putString(VIVO_EXTRA_MEDIA_ID, mediaId == null ? "" : mediaId);
+            extras.putInt(VIVO_FRAME, ++vivoFrame);
+            mediaSession.setExtras(extras);
+            lastVivoPublishAt = SystemClock.elapsedRealtime();
+        } catch (Throwable error) {
+            recordDiagnostic("vivo", "publish failed: " + error);
+        }
+    }
+
     private static String timestamp(long timeMs) {
         long minutes = timeMs / 60_000L;
         long seconds = (timeMs / 1_000L) % 60L;
@@ -974,6 +1103,7 @@ public class MediaPlaybackService extends Service {
         if (lyricsEnabled && colorOsLyric != null) {
             metadata.putString("lyricInfo", colorOsLyric);
         }
+        metadata.putLong(VIVO_SUPPORT_EVENT, VIVO_SUPPORT_EVENTS);
         if (artwork != null) {
             metadata.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, artwork);
             metadata.putBitmap(MediaMetadata.METADATA_KEY_ART, artwork);
@@ -1159,6 +1289,9 @@ public class MediaPlaybackService extends Service {
 
     private void stopPlayback() {
         playing = false;
+        lastProgressReportAt = 0;
+        lastProgressReportPosition = -1;
+        lastStallNoticeAt = 0;
         abandonAudioFocus();
         mainHandler.removeCallbacks(progressTicker);
         destroyLyricon();
@@ -1209,3 +1342,4 @@ public class MediaPlaybackService extends Service {
         return null;
     }
 }
+

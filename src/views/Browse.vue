@@ -4,12 +4,13 @@ import { useRoute, useRouter } from 'vue-router'
 import Icon from '@/components/Icon.vue'
 import PullRefreshIndicator from '@/components/PullRefreshIndicator.vue'
 import SongRow from '@/components/SongRow.vue'
-import { allProviders, invokeProvider, pluginState, selectProvider, type ProviderHandle } from '@/core/plugin/manager'
+import { allProviders, invokeProvider, notify, pluginState, selectProvider, type ProviderHandle } from '@/core/plugin/manager'
 import { playTracks, toTrack, type Track } from '@/core/playback/player'
 import { rememberTracks } from '@/core/search'
 import { resourceContext, retainResource } from '@/core/resourceNavigation'
 import { openSearch } from '@/core/searchEntry'
 import { usePullToRefresh } from '@/core/ui/pullToRefresh'
+import { createPlaylistWithTracks } from '@/core/library'
 
 const route = useRoute()
 const router = useRouter()
@@ -37,6 +38,8 @@ const error = ref('')
 const cursor = ref<string | undefined>()
 const loadingMore = ref(false)
 const ended = ref(false)
+const collecting = ref(false)
+const collected = ref(false)
 let requestSeq = 0
 let categorySeq = 0
 
@@ -193,7 +196,41 @@ async function load(more = false, refresh = false): Promise<void> {
 }
 function play(index: number): void { if (tracks.value.length) void playTracks(tracks.value, index) }
 function playAll(): void { play(0) }
+async function collectPlaylist(): Promise<void> {
+  const owner = provider.value
+  if (!owner || collecting.value || collected.value || !tracks.value.length) return
+  collecting.value = true
+  try {
+    const all = [...tracks.value]
+    const seen = new Set(all.map(track => `${track.pluginId}:${track.providerId}:${track.id}`))
+    let next = cursor.value
+    let pages = 0
+    while (next && pages++ < 100) {
+      const page = kind.value === 'playlist'
+        ? await invokeProvider(owner, 'playlists.get', [resourceRef.value, next])
+        : await invokeProvider(owner, 'charts.getTracks', [resourceRef.value, next])
+      for (const item of page?.items ?? []) {
+        if (item?.ref?.kind !== 'track') continue
+        const track = toTrack(item, owner)
+        const key = `${track.pluginId}:${track.providerId}:${track.id}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        all.push(track)
+      }
+      next = page?.nextCursor
+    }
+    if (!all.length) throw new Error('这个歌单暂时没有歌曲')
+    const saved = createPlaylistWithTracks(title.value, all)
+    collected.value = true
+    notify(`已收藏到我的歌单：${saved.name}（${all.length} 首）`)
+  } catch (error: any) {
+    notify(`收藏失败：${error?.message || '请稍后重试'}`)
+  } finally {
+    collecting.value = false
+  }
+}
 watch(() => route.query.tab, value => { catalogTab.value = value === 'charts' ? 'charts' : 'playlists' }, { immediate: true })
+watch([() => providerKey.value, () => id.value, () => kind.value], () => { collected.value = false })
 // 音乐馆与详情复用 /browse；路由或音源变化必须使旧响应失效。
 watch(() => [providerKey.value, id.value, kind.value, route.query.resource], () => {
   if (route.path !== '/browse') return
@@ -239,7 +276,7 @@ onBeforeUnmount(() => { requestSeq += 1; categorySeq += 1 })
       </template>
       <template v-else>
         <section class="browse-hero"><img :src="artwork" alt="" @error="($event.target as HTMLImageElement).src = '/default-cover.png'" /><div><h2 class="clamp-2">{{ title }}</h2><p>{{ providerName }}</p><span>{{ tracks.length }} 首<template v-if="tracks.length"> · {{ ended ? '已全部加载' : '可继续加载' }}</template></span></div></section>
-        <div class="browse-toolbar"><button class="browse-play-all" :disabled="!tracks.length" @click="playAll"><span><Icon name="play" :size="16" /></span>播放全部<small>({{ tracks.length }})</small></button><span>{{ kindLabel }}</span></div>
+        <div class="browse-toolbar"><button class="browse-play-all" :disabled="!tracks.length" @click="playAll"><span><Icon name="play" :size="16" /></span>播放全部<small>({{ tracks.length }})</small></button><button class="browse-collect" :disabled="!tracks.length || collecting || collected" @click="collectPlaylist"><Icon :name="collected ? 'check' : 'plus'" :size="16" />{{ collected ? '已收藏' : collecting ? '收藏中…' : `收藏${kindLabel}` }}</button><span>{{ kindLabel }}</span></div>
         <div v-if="loading || pluginState.loading" class="pad mt10" aria-live="polite"><div v-for="row in 6" :key="row" class="skelrow"><span class="skeleton skelcov" /><span class="skellines"><span class="skeleton skelt" /><span class="skeleton skela" /></span></div><p class="meta mt12">正在加载「{{ title }}」…</p></div>
         <div v-else-if="failure" class="empty"><div class="glyph"><Icon name="warning" :size="32" /></div><h3>没能打开这个{{ kindLabel }}</h3><p>{{ error }}</p><div class="row g8 mt8"><button class="btn btn-ghost btn-sm" @click="goBack">返回</button><button class="btn btn-primary btn-sm" @click="load()">重试</button></div></div>
         <template v-else>
@@ -259,7 +296,7 @@ onBeforeUnmount(() => { requestSeq += 1; categorySeq += 1 })
 .catalog-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:25px 16px; }.catalog-grid .cover { border-radius:11px; }.catalog-grid .ct { font-family:var(--sans); font-size:14px; line-height:1.5; font-weight:500; }.catalog-grid .cs { font-size:12px; margin-top:5px; }.catalog-play { display:grid; place-items:center; width:29px; height:29px; background:rgba(255,255,255,.9); color:#1c4432; border-radius:50%; position:absolute; right:9px; bottom:9px; }
 .catalog-notice { margin-top:18px; display:flex; align-items:center; justify-content:space-between; gap:10px; }.catalog-notice p { color:var(--ink-3); font-size:12px; line-height:1.6; }.catalog-notice button { display:flex; align-items:center; gap:5px; min-height:44px; white-space:nowrap; flex:none; font-size:12px; color:var(--brand-strong); }.catalog-foot { padding:24px var(--pad) 4px; text-align:center; font-size:11px; color:var(--ink-3); }
 .browse-hero { display:flex; align-items:center; gap:18px; padding:20px var(--pad) 25px; background:linear-gradient(145deg,var(--tint-soft),var(--porcelain)); }.browse-hero>img { width:126px; height:126px; border-radius:10px; object-fit:cover; flex:none; }.browse-hero>div { flex:1; min-width:0; }.browse-hero h2 { font-family:var(--sans); font-size:21px; font-weight:700; line-height:1.4; word-break:break-word; }.browse-hero p { margin-top:13px; font-size:12px; color:var(--ink-2); }.browse-hero>div>span { display:block; margin-top:9px; color:var(--ink-3); font-size:11px; }
-.browse-toolbar { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:9px var(--pad); }.browse-play-all { display:flex; align-items:center; min-height:44px; gap:9px; font-size:14px; font-weight:600; }.browse-play-all>span { width:30px; height:30px; border-radius:50%; background:var(--tint); color:var(--ink-inv); display:grid; place-items:center; }.browse-play-all small { font-size:12px; color:var(--ink-3); font-weight:400; }.browse-toolbar>span { font-size:11px; color:var(--ink-3); }.browse-tracks :deep(.songrow) { padding-left:0; padding-right:0; }
+.browse-toolbar { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:9px var(--pad); }.browse-play-all { display:flex; align-items:center; min-height:44px; gap:9px; font-size:14px; font-weight:600; }.browse-play-all>span { width:30px; height:30px; border-radius:50%; background:var(--tint); color:var(--ink-inv); display:grid; place-items:center; }.browse-play-all small { font-size:12px; color:var(--ink-3); font-weight:400; }.browse-collect { display:flex; align-items:center; gap:6px; min-height:40px; font-size:13px; font-weight:600; color:var(--brand-strong); }.browse-collect:disabled { color:var(--ink-4); }.browse-toolbar>span { font-size:11px; color:var(--ink-3); }.browse-tracks :deep(.songrow) { padding-left:0; padding-right:0; }
 .skelrow { display:flex; align-items:center; gap:12px; min-height:64px; }.skelcov { width:44px; height:44px; flex:none; border-radius:9px; }.skellines { flex:1; min-width:0; display:flex; flex-direction:column; gap:8px; }.skelt,.skela { height:11px; width:60%; display:block; }.skela { height:9px; width:35%; }
 @media(max-width:375px) { .browse-hero>img { width:112px; height:112px; }.browse-hero h2 { font-size:19px; }.browse-hero { gap:14px; } }
 

@@ -28,6 +28,20 @@ function encodeBase64(text: string): string {
   return btoa(binary)
 }
 
+/** Vue reactive proxies cannot be structured-cloned; send plain JSON-compatible data. */
+function cloneValue(value: any): any {
+  if (value === null || typeof value !== 'object') return value
+  if (value instanceof ArrayBuffer) return value
+  if (ArrayBuffer.isView(value)) {
+    return new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+  }
+  if (Array.isArray(value)) return value.map(cloneValue)
+  if (value instanceof Date) return new Date(value.getTime())
+  const copy: Record<string, any> = {}
+  for (const key of Object.keys(value)) copy[key] = cloneValue(value[key])
+  return copy
+}
+
 function loadRuntime(): Promise<string> {
   runtimePromise ??= fetch('/plugin-runtime/v3/sandbox.js').then((response) => {
     if (!response.ok) throw new Error('澜音 v3 运行时未准备')
@@ -165,7 +179,10 @@ export class V3IframePluginSandbox {
   }
 
   private post(type: string, data: any): void {
-    this.iframe?.contentWindow?.postMessage({ type, data, generation: this.generation }, '*')
+    this.iframe?.contentWindow?.postMessage(
+      { type, data: cloneValue(data), generation: this.generation },
+      '*'
+    )
   }
 
   async send(type: string, data: any): Promise<void> {

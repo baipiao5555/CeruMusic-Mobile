@@ -94,13 +94,13 @@ defineExpose({ search, clear, ensureSearch })
 
 <template>
   <section class="playlist-search-pane pad">
-    <div class="scope-label"><strong>歌单搜索</strong><span>独立来源 · 不改变歌曲音源</span></div>
+    <div class="scope-label"><strong>歌单 / 专辑搜索</strong><span>独立来源 · 不改变歌曲音源</span></div>
     <div v-if="providers.length" class="chip-row source-row">
       <button v-for="p in providers" :key="keyOf(p)" class="chip" :class="{ active: source === keyOf(p) }" @click="select(p)">{{ p.name }}<small v-if="providers.filter(x => x.providerId === p.providerId).length > 1"> · {{ p.pluginName }}</small></button>
     </div>
     <p v-else class="capability-note">已安装音源暂未提供歌单关键词搜索。歌曲/歌词搜索不受影响，也可搜索本地歌单或通过分享链接、本地文件导入。</p>
     <p v-if="source && !selected" class="notice" role="status">所选歌单来源已停用，请选择可用来源；本地歌单不受影响。</p>
-    <div class="section-head"><div class="st"><h2>平台歌单</h2><span class="idx">{{ results.length }}</span></div><span v-if="selected" class="meta">{{ selected.name }}</span></div>
+    <div class="section-head"><div class="st"><h2>平台歌单 / 专辑</h2><span class="idx">{{ results.length }}</span></div><span v-if="selected" class="meta">{{ selected.name }}</span></div>
     <p v-if="applied" class="meta">结果关键词：{{ applied }}<template v-if="applied !== query.trim()"> · 点击搜索更新结果</template></p>
     <p v-if="loading" class="notice" role="status">正在搜索歌单…</p>
     <div v-if="error" class="notice" role="status">{{ error }} <button v-if="selected" @click="search()">重试</button></div>
@@ -108,7 +108,7 @@ defineExpose({ search, clear, ensureSearch })
       <img :src="art(item)" alt="" @error="($event.target as HTMLImageElement).src = '/default-cover.png'" />
       <span class="grow"><strong class="clamp-2">{{ item.title || '未命名歌单' }}</strong><small>{{ item.playlist?.author || item.subtitle || selected?.name }}<template v-if="typeof item.playlist?.trackCount === 'number'"> · {{ item.playlist.trackCount }} 首</template></small><small v-if="!selected?.methods.includes('playlists.get')">该音源支持搜索，暂不支持读取曲目</small></span><Icon name="chevron" :size="15" />
     </button>
-    <p v-if="searched && !loading && !results.length && !error" class="notice">平台没有返回匹配歌单；下方本地结果独立展示。</p>
+    <p v-if="searched && !loading && !results.length && !error" class="notice">平台没有返回匹配歌单或专辑；下方本地结果独立展示。</p>
     <p v-if="!searched" class="notice">输入歌单名称，点击右上方“搜索”。</p>
     <button v-if="cursor" class="btn btn-ghost btn-block" :disabled="loading" @click="search(true)">加载更多歌单</button>
     <div class="section-head"><div class="st"><h2>本地歌单</h2><span class="idx">{{ local.length }}</span></div></div>

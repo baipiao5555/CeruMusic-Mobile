@@ -45,6 +45,11 @@ export async function installMusicFreeAdapter(core: any, source: string, manifes
   const declaredQualities=Array.isArray(plugin.supportedQualities)&&plugin.supportedQualities.length
     ? plugin.supportedQualities
     : (Array.isArray(metadata.supportedQualities)?metadata.supportedQualities:[])
+  // MusicFree search types: music / album / sheet. Audiobook plugins often
+  // support only album, so calling search(...,'music') returns nothing.
+  const declaredSearchTypes=Array.isArray(plugin.supportedSearchType)?plugin.supportedSearchType.map(String)
+    : (Array.isArray(metadata.supportedSearchType)?metadata.supportedSearchType.map(String):[])
+  const searchTypes: string[]=(declaredSearchTypes.length?declaredSearchTypes:['music']).filter(Boolean)
   const title=(v:any)=>String(v?.title||v?.name||v?.songname||'未命名')
   /**
    * Playlists imported from LX/ceru files or restored from a portable library
@@ -68,7 +73,7 @@ export async function installMusicFreeAdapter(core: any, source: string, manifes
     item.songmid!=null||item.songMid!=null||item.songId!=null||item.hash!=null||item.bvid!=null||item.musicid!=null
   ))
   const searchItem=async(item:any)=>{
-    if(typeof plugin.search!=='function')return undefined
+    if(typeof plugin.search!=='function'||!searchTypes.includes('music'))return undefined
     const query=[item?.name||item?.title,typeof item?.artist==='string'?item.artist:''].filter(Boolean).join(' ').trim()
     if(!query)return undefined
     try{
@@ -93,13 +98,14 @@ export async function installMusicFreeAdapter(core: any, source: string, manifes
       qualities:declaredQualities.length?declaredQualities:manifest.contributes.providers[0].qualities}
   })
   const list=(result:any,page=1)=>{
-    const data=Array.isArray(result)?result:result?.data??result?.musicList??[]
+    const value=Array.isArray(result)?result:(Array.isArray(result?.musicList)?result.musicList:result?.data??result)
+    const data=Array.isArray(value)?value:(Array.isArray(value?.musicList)?value.musicList:Array.isArray(value?.list)?value.list:[])
     if(!Array.isArray(data))throw new Error('MusicFree 接口返回了非列表结果')
     return {items:data.filter(v=>v && identity('track',v)).map(track),nextCursor:result?.isEnd===false?String(page+1):undefined}
   }
   const method=(fn:any)=>async(...args:any[])=>{variables={...variables,...await core.config.get()};return fn(...args)}
   const implementations:any={tracks:{}}
-  if(typeof plugin.search==='function')implementations.tracks.search=method(async(request:any)=>list(await plugin.search(String(request.query||''),Number(request.cursor)||1,'music')))
+  if(typeof plugin.search==='function'&&searchTypes.includes('music'))implementations.tracks.search=method(async(request:any)=>list(await plugin.search(String(request.query||''),Number(request.cursor)||1,'music')))
   if(typeof plugin.getMediaSource==='function')implementations.tracks.resolve=method(async(resource:any,quality:string)=>{
     const map:any={'128k':'low','192k':'standard','320k':'standard','flac':'high','flac24bit':'super'}
     const requested=String(quality||'')
@@ -134,6 +140,7 @@ export async function installMusicFreeAdapter(core: any, source: string, manifes
     if(typeof plugin.getTopListDetail==='function')implementations.charts.getTracks=method(async(resource:any,cursor:any)=>list(await plugin.getTopListDetail(resource.data?.musicfree,Number(cursor)||1),Number(cursor)||1))
   }
   const getSheet=plugin.getMusicSheetInfo
+  const getAlbum=plugin.getAlbumInfo
   const flattenTags=(value:any):any[]=>{const out:any[]=[];const seen=new Set<string>();const visit=(node:any,depth:number)=>{if(depth>5||!node)return;if(Array.isArray(node)){node.forEach(v=>visit(v,depth+1));return}if(typeof node!=='object')return;const id=node.id??node.tagId??node.key;if(id!=null&&!seen.has(String(id))){seen.add(String(id));out.push(node)};['data','list','tags','categories','groups'].forEach(key=>{if(node[key])visit(node[key],depth+1)})};visit(value,0);return out}
   const unwrapList=(value:any):any[]=>{let current=value;for(let i=0;i<5;i++){if(Array.isArray(current))return current;if(!current||typeof current!=='object')return[];current=current.data??current.list??current.playlists??current.items}return[]}
   if(typeof plugin.getRecommendSheetTags==='function'&&typeof plugin.getRecommendSheetsByTag==='function'){
@@ -151,9 +158,49 @@ export async function installMusicFreeAdapter(core: any, source: string, manifes
       })
     }
   }
-  if(typeof getSheet==='function'){
+  const playlistSearchTypes=searchTypes.filter(type=>type==='album'||type==='sheet')
+  if(typeof plugin.search==='function'&&playlistSearchTypes.length){
     implementations.playlists??={}
-    implementations.playlists.get=method(async(resource:any,cursor:any)=>list(await getSheet(resource.data?.musicfree,Number(cursor)||1),Number(cursor)||1))
+    implementations.playlists.search=method(async(request:any)=>{
+      const query=String(request.query||'').trim(),page=Number(request.cursor)||1
+      if(!query)return {items:[]}
+      const items:any[]=[],seen=new Set<string>()
+      let hasMore=false
+      for(const type of playlistSearchTypes){
+        const value=await plugin.search(query,page,type)
+        const data=Array.isArray(value)?value:(Array.isArray(value?.data)?value.data:Array.isArray(value?.list)?value.list:[])
+        if(value?.isEnd===false)hasMore=true
+        for(const entry of data){
+          if(!entry||entry.id==null)continue
+          const key=`${type}:${entry.id}`
+          if(seen.has(key))continue
+          seen.add(key)
+          const base=ref('playlist',entry)
+          base.data={...(base.data as any||{}),mfSearchType:type}
+          items.push({
+            ref:base,
+            title:title(entry),
+            capabilities:[],
+            playlist:{
+              artworkUrl:String(entry.artwork||entry.cover||entry.pic||''),
+              trackCount:Number(entry.worksNum||entry.musicList?.length||0)||0,
+              author:String(entry.artist||entry.author||entry.narrator||'')
+            }
+          })
+        }
+      }
+      return {items,nextCursor:hasMore?String(page+1):undefined}
+    })
+  }
+  if(typeof getSheet==='function'||typeof getAlbum==='function'){
+    implementations.playlists??={}
+    implementations.playlists.get=method(async(resource:any,cursor:any)=>{
+      const item=resource?.data?.musicfree,type=resource?.data?.mfSearchType
+      const handler=type==='album'&&typeof getAlbum==='function'?getAlbum
+        :(typeof getSheet==='function'?getSheet:getAlbum)
+      if(typeof handler!=='function')throw new Error('该音源不支持读取专辑或歌单曲目')
+      return list(await handler(item,Number(cursor)||1),Number(cursor)||1)
+    })
   }
   if(typeof plugin.importMusicSheet==='function'&&manifest.contributes?.playlistImporters?.some((p:any)=>p.id==='mf-import')){
     core.playlistImporters.register('mf-import',{getTracks:method(async(input:any)=>{
@@ -163,3 +210,4 @@ export async function installMusicFreeAdapter(core: any, source: string, manifes
   }
   core.providers.register(providerId,implementations)
 }
+

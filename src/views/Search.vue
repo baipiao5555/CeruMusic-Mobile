@@ -764,9 +764,9 @@ onBeforeUnmount(stopPendingSearch)
               ref="inputRef"
               v-model="inputQuery"
               type="search"
-              :aria-label="tab === 'playlists' ? '歌单名称' : '歌曲、歌手或歌词'"
+              :aria-label="tab === 'playlists' ? '歌单或专辑名称' : '歌曲、歌手或歌词'"
               enterkeyhint="search"
-              :placeholder="tab === 'playlists' ? '输入歌单名称' : mode === 'lyric' ? '输入一句歌词，例如：雨一直下' : '输入歌名或歌手'"
+              :placeholder="tab === 'playlists' ? '输入歌单或专辑名称' : mode === 'lyric' ? '输入一句歌词，例如：雨一直下' : '输入歌名或歌手'"
               autocomplete="off"
               @input="onInput"
               @compositionstart="onCompositionStart"
@@ -816,7 +816,7 @@ onBeforeUnmount(stopPendingSearch)
               歌手分组 <em>{{ artistGroups.length }}</em>
             </button>
             <button :class="{ on: tab === 'playlists' }" @click="selectTab('playlists')">
-              歌单
+              歌单/专辑
             </button>
           </div>
       </div>

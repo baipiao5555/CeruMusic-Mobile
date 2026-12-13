@@ -137,7 +137,7 @@ public class MediaPlaybackService extends MediaBrowserService {
     private static final SimpleDateFormat DIAGNOSTICS_TIME =
             new SimpleDateFormat("HH:mm:ss.SSS", Locale.US);
 
-    private static void recordDiagnostic(String area, String message) {
+    static void recordDiagnostic(String area, String message) {
         synchronized (DIAGNOSTICS_LOCK) {
             DIAGNOSTICS.addLast(DIAGNOSTICS_TIME.format(new Date()) + " | " + area + " | " + message);
             while (DIAGNOSTICS.size() > MAX_DIAGNOSTICS) DIAGNOSTICS.removeFirst();
@@ -176,6 +176,7 @@ public class MediaPlaybackService extends MediaBrowserService {
     private String islandLine = "";
     /** 岛歌词那张实时更新通知；媒体卡片仍归 NOTIFICATION_ID 所有。 */
     private IslandLyricNotifier islandNotifier;
+    private VivoIslandNotifier vivoIslandNotifier;
     private LyriconProvider lyriconProvider;
     private long lyricGeneration = 0;
     /** 上一次成功同步给 Lyricon 的播放状态与位置。 */
@@ -255,6 +256,7 @@ public class MediaPlaybackService extends MediaBrowserService {
             if (lyricsEnabled && !lyricLines.isEmpty()
                     && now - lastVivoPublishAt >= 10_000L) {
                 publishVivoLyrics();
+                refreshVivoIsland();
             }
             updatePlaybackState();
             mainHandler.postDelayed(this, 1000);
@@ -296,6 +298,7 @@ public class MediaPlaybackService extends MediaBrowserService {
         createChannel();
         audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
         islandNotifier = new IslandLyricNotifier(this);
+        if (VivoIslandNotifier.isSupported()) vivoIslandNotifier = new VivoIslandNotifier(this);
         PowerManager powerManager = (PowerManager) getSystemService(Context.POWER_SERVICE);
         if (powerManager != null) {
             wakeLock = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "CeruMusic:Playback");
@@ -581,6 +584,19 @@ public class MediaPlaybackService extends MediaBrowserService {
         islandNotifier.update(line, title, artist, artwork, playing, currentPosition(), duration);
     }
 
+    /** vivo SuperX top-island best effort; ignored on devices without the scene grant. */
+    private void refreshVivoIsland() {
+        if (vivoIslandNotifier == null) return;
+        if (!playing && lyricLines.isEmpty()) {
+            vivoIslandNotifier.hide();
+            return;
+        }
+        vivoIslandNotifier.update(
+                lyricAt(currentPosition()), title, artist, artwork,
+                playing, currentPosition(), duration
+        );
+    }
+
     private void updateTicker() {
         mainHandler.removeCallbacks(progressTicker);
         mainHandler.removeCallbacks(lyricTicker);
@@ -794,6 +810,7 @@ public class MediaPlaybackService extends MediaBrowserService {
         }
         updateMetadata();
         publishVivoLyrics();
+        refreshVivoIsland();
         updatePlaybackState();
         refreshNotification();
         refreshIsland();
@@ -1088,6 +1105,7 @@ public class MediaPlaybackService extends MediaBrowserService {
     private void updateSession() {
         updateMetadata();
         updatePlaybackState();
+        refreshVivoIsland();
     }
 
     private void updateMetadata() {
@@ -1289,6 +1307,7 @@ public class MediaPlaybackService extends MediaBrowserService {
 
     private void stopPlayback() {
         playing = false;
+        if (vivoIslandNotifier != null) vivoIslandNotifier.hide();
         lastProgressReportAt = 0;
         lastProgressReportPosition = -1;
         lastStallNoticeAt = 0;

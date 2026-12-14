@@ -128,10 +128,14 @@ check(
   JSON.stringify(wordSteps)
 )
 
-// 9) 没有逐字时间时按整行线性推进（「晴天忽然下雨」共 6 个字）
+// 9) 没有逐字时间时按估算演唱时长推进，不跟随整段行尾（含间奏）
 const plainLine = { startTimeMs: 1000, endTimeMs: 5000, text: '晴天忽然下雨' }
-const plainSteps = [500, 1000, 3000, 5000].map((time) => sungCharCount(plainLine, time))
-check('无逐字时线性推进', JSON.stringify(plainSteps) === JSON.stringify([0, 0, 3, 6]), JSON.stringify(plainSteps))
+const plainSteps = [500, 1000, 1800, 2200, 2410, 3000].map((time) => sungCharCount(plainLine, time))
+check(
+  '无逐字时按估算演唱时长收敛',
+  JSON.stringify(plainSteps) === JSON.stringify([0, 0, 3, 5, 6, 6]),
+  JSON.stringify(plainSteps)
+)
 
 // 10) 行文字里的空格不占字数
 const spaced = {

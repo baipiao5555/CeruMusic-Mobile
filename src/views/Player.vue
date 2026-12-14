@@ -30,6 +30,7 @@ import {
   resetLyricsToAuto
 } from '@/core/playback/player'
 import { searchCloudLyricCandidates, type CloudLyricsResult } from '@/core/lyrics/cloud'
+import { lyricOverrideKey } from '@/core/lyrics/overrides'
 import { isFavorite, toggleFavorite } from '@/core/library'
 import { sungCharCount } from '@/core/lyrics/timeline'
 import { settingsState, updateSettings } from '@/core/settings'
@@ -63,7 +64,26 @@ const lyricSearchArtist = ref('')
 const lyricCandidates = ref<CloudLyricsResult[]>([])
 const lyricSearching = ref(false)
 const lyricSearchError = ref('')
+const lyricSearchToken = ref(0)
+const lyricSearchTarget = ref('')
 const playlistTrack = ref<Track | null>(null)
+
+function trackIdentity(value: Track | undefined): string {
+  return value ? lyricOverrideKey(value) : ''
+}
+
+watch(() => trackIdentity(track.value), (next, previous) => {
+  if (next === previous) return
+  lyricSearchToken.value += 1
+  lyricSearchTarget.value = ''
+  lyricCandidates.value = []
+  lyricSearching.value = false
+  lyricSearchError.value = showLyricSearch.value ? '曲目已变化，请重新搜索' : ''
+  if (showLyricSearch.value && track.value) {
+    lyricSearchTitle.value = track.value.title
+    lyricSearchArtist.value = track.value.artist || ''
+  }
+})
 function addCurrentToPlaylist(): void {
   if (!track.value) return
   playlistTrack.value = track.value
@@ -263,6 +283,8 @@ function openLyrics(): void {
 function openLyricSearch(): void {
   const current = track.value
   if (!current) return
+  lyricSearchToken.value += 1
+  lyricSearchTarget.value = trackIdentity(current)
   lyricSearchTitle.value = current.title
   lyricSearchArtist.value = current.artist || ''
   lyricCandidates.value = []
@@ -273,31 +295,50 @@ function openLyricSearch(): void {
 
 async function runLyricSearch(): Promise<void> {
   const current = track.value
-  if (!current || lyricSearching.value) return
+  if (!current) return
+  const sourceKey = trackIdentity(current)
+  const request = ++lyricSearchToken.value
+  lyricSearchTarget.value = sourceKey
   lyricSearching.value = true
   lyricSearchError.value = ''
+  lyricCandidates.value = []
   try {
     const target: Track = {
       ...current,
       title: lyricSearchTitle.value.trim() || current.title,
       artist: lyricSearchArtist.value.trim()
     }
-    lyricCandidates.value = await searchCloudLyricCandidates(target)
+    const candidates = await searchCloudLyricCandidates(target)
+    if (request !== lyricSearchToken.value || trackIdentity(track.value) !== sourceKey) return
+    lyricCandidates.value = candidates
     if (!lyricCandidates.value.length) lyricSearchError.value = '没有找到同步歌词，可以改一下歌名或歌手再搜。'
   } catch (error: any) {
-    lyricSearchError.value = error?.message || '歌词搜索失败'
+    if (request === lyricSearchToken.value && trackIdentity(track.value) === sourceKey) {
+      lyricSearchError.value = error?.message || '歌词搜索失败'
+    }
   } finally {
-    lyricSearching.value = false
+    if (request === lyricSearchToken.value && trackIdentity(track.value) === sourceKey) {
+      lyricSearching.value = false
+    }
   }
 }
 
 function useLyricCandidate(candidate: CloudLyricsResult): void {
+  const current = track.value
+  if (!current || lyricSearchTarget.value !== trackIdentity(current)) {
+    lyricCandidates.value = []
+    lyricSearchError.value = '曲目已变化，请重新搜索'
+    return
+  }
   applyLyricsSelection({ source: candidate.source, lines: candidate.lines })
   showLyricSearch.value = false
   notify(`已使用 ${candidate.source} 歌词`)
 }
 
 async function restoreAutoLyrics(): Promise<void> {
+  lyricSearchToken.value += 1
+  lyricSearchTarget.value = ''
+  lyricCandidates.value = []
   showLyricSearch.value = false
   await resetLyricsToAuto()
   notify('已恢复自动匹配歌词')
@@ -974,7 +1015,7 @@ onUnmounted(() => {
               <span>歌手</span>
               <input v-model="lyricSearchArtist" type="search" aria-label="歌词搜索歌手" @keyup.enter="runLyricSearch" />
             </label>
-            <button class="btn btn-primary btn-sm" :disabled="lyricSearching" @click="runLyricSearch">
+            <button class="btn btn-primary btn-sm" @click="runLyricSearch">
               <Icon name="search" :size="15" />{{ lyricSearching ? '搜索中…' : '搜索' }}
             </button>
           </div>

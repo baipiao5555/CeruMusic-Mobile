@@ -74,7 +74,8 @@ const formats=load('src/core/plugin/formats.ts',{
   '../storage/idb':{sha256Hex:async s=>sha(s)},
   './catalogManifests':{knownCatalogManifests:manifestsKnown},
   './lx':{inspectLxPlugin:code=>{const h=/^\s*\/\*([\s\S]*?)\*\//.exec(code)?.[1];const n=/@name\s+(\S+)/.exec(h||'')?.[1];if(!n)return null;return {format:'lx',id:'lx:'+(/@author\s+(\S+)/.exec(h||'')?.[1]||'')+':'+n,name:n,version:(/@version\s+(\S+)/.exec(h||'')?.[1]||'1.0.0'),author:(/@author\s+(\S+)/.exec(h||'')?.[1]||''),permissions:[],contributes:{providers:[]}}}},
-  './musicfree':musicfree
+  './musicfree':musicfree,
+  './v3':{isV3Plugin:code=>/manifestVersion\s*:\s*3/.test(code),inspectV3Plugin:()=>{throw new Error('v3 fixture not used')}}
 })
 const ceruCode='exports.manifest = {"manifestVersion":2,"id":"ceru.qa","name":"QA","version":"1.0.0"};\nexports.activate = function(core) { return core };\n'
 assert.equal(await formats.preparePluginSource(ceruCode,{format:'ceru'}),ceruCode.trim())

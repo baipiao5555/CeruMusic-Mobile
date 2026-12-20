@@ -4,7 +4,7 @@
 
 - 仓库：https://github.com/baipiao5555/CeruMusic-Mobile
 - 下载：https://github.com/baipiao5555/CeruMusic-Mobile/releases
-- 当前版本：**v2.9.4**（[Release](https://github.com/baipiao5555/CeruMusic-Mobile/releases/tag/v2.9.4)）
+- 当前版本：**v2.9.5**（[Release](https://github.com/baipiao5555/CeruMusic-Mobile/releases/tag/v2.9.5)）
 
 澜音本身只提供插件运行框架和播放器，不存储、不提供任何音乐文件。支持自行安装澜音 v2 / v3 插件、洛雪 LX 或 MusicFree 音源；LX 模式由应用查询歌曲目录，播放地址由音源脚本解析。澜音 v3 与 v2 分开解析、分开沙箱运行，不会把一种插件误当成另一种执行。
 
@@ -249,6 +249,7 @@ node scripts/test-network-policy.mjs
 - 图标与品牌资源来自上游项目
 
 本项目不分发任何音乐文件或第三方音源插件。请确保你安装和使用的插件符合当地法律法规。
+
 
 
 

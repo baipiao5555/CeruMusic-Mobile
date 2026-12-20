@@ -108,6 +108,7 @@ public class SecureHttpPlugin extends Plugin {
 
             JSObject response = new JSObject();
             response.put("status", status);
+            response.put("url", currentUrl);
             response.put("body", binaryResponse
                     ? Base64.encodeToString(bytes, Base64.NO_WRAP)
                     : new String(bytes, responseCharset(connection.getContentType())));

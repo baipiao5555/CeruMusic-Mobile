@@ -27,10 +27,10 @@ import java.util.Locale;
  * OriginOS 6 SuperX / 原子岛 best-effort card.
  *
  * <p>vivo's official atomic notification is gated by an application + scene
- * whitelist. We still post the documented local Bundle so a device that has
- * already granted the scene (or a build that accepts self-registration) can
- * render the top island. Unsupported builds silently ignore it; the normal
- * media notification remains the fallback.</p>
+ * whitelist. Only post the local SuperX Bundle when getSceneStatus confirms
+ * the scene is granted. Unauthorized builds skip the extra high-importance
+ * notification (and clear stale copies) so the normal MediaStyle notification
+ * keeps owning play/pause/next controls.</p>
  */
 final class VivoIslandNotifier {
     private static final String TAG = "CeruVivoIsland";
@@ -48,6 +48,7 @@ final class VivoIslandNotifier {
     private int changedRecord = 0;
     private int newNode = 0;
     private boolean posted = false;
+    private boolean sceneGranted = false;
 
     VivoIslandNotifier(Context context) {
         this.context = context.getApplicationContext();
@@ -107,8 +108,17 @@ final class VivoIslandNotifier {
                     "getSceneStatus", String.class, String.class, int.class
             );
             Object value = status.invoke(manager, context.getPackageName(), SCENE, 0);
+            sceneGranted = Boolean.TRUE.equals(value);
             MediaPlaybackService.recordDiagnostic("vivo", "scene status " + SCENE + "=" + value);
         } catch (Throwable ignored) {
+            sceneGranted = false;
+        }
+        if (!sceneGranted) {
+            MediaPlaybackService.recordDiagnostic("vivo", "island skipped: scene not granted");
+            try {
+                manager.cancel(SYSTEM_TAG, NOTIFICATION_ID);
+            } catch (Throwable ignored) {
+            }
         }
     }
 
@@ -121,7 +131,7 @@ final class VivoIslandNotifier {
             long position,
             long duration
     ) {
-        if (manager == null || !isSupported()) return;
+        if (manager == null || !isSupported() || !sceneGranted) return;
         String safeLine = line == null ? "" : line.trim();
         String song = title == null ? "" : title.trim();
         String singer = artist == null ? "" : artist.trim();
@@ -202,6 +212,21 @@ final class VivoIslandNotifier {
                 .setCategory(Notification.CATEGORY_TRANSPORT)
                 .setShowWhen(false);
         if (artwork != null) builder.setLargeIcon(artwork);
+        builder.addAction(new Notification.Action.Builder(
+                Icon.createWithResource(context, R.drawable.ic_media_previous),
+                "上一首",
+                serviceIntent(MediaPlaybackService.ACTION_PREVIOUS, 31)
+        ).build());
+        builder.addAction(new Notification.Action.Builder(
+                Icon.createWithResource(context, playing ? R.drawable.ic_media_pause : R.drawable.ic_media_play),
+                playing ? "暂停" : "播放",
+                serviceIntent(MediaPlaybackService.ACTION_TOGGLE, 32)
+        ).build());
+        builder.addAction(new Notification.Action.Builder(
+                Icon.createWithResource(context, R.drawable.ic_media_next),
+                "下一首",
+                serviceIntent(MediaPlaybackService.ACTION_NEXT, 33)
+        ).build());
         builder.addExtras(extras);
         try {
             manager.notify(SYSTEM_TAG, NOTIFICATION_ID, builder.build());
@@ -241,6 +266,16 @@ final class VivoIslandNotifier {
         intent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         return PendingIntent.getActivity(
                 context, 23, intent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+    }
+
+    private PendingIntent serviceIntent(String action, int requestCode) {
+        Intent intent = new Intent(context, MediaPlaybackService.class).setAction(action);
+        return PendingIntent.getService(
+                context,
+                requestCode,
+                intent,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
     }

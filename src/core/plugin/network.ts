@@ -31,6 +31,8 @@ export interface HttpResponse {
   status: number
   headers: Record<string, string>
   body: any
+  /** Final URL after redirects (used by share-link resolvers). */
+  url?: string
 }
 
 const FORBIDDEN_HEADERS = /^(host|connection|content-length|transfer-encoding|proxy-.*|upgrade)$/i
@@ -169,7 +171,12 @@ async function nativeRequest(input: HttpRequestInput, url: URL): Promise<HttpRes
     if (binary.length > MAX_BODY_BYTES) throw new Error('响应内容过大')
     data = Uint8Array.from(binary, (character) => character.charCodeAt(0))
   }
-  return { status: Number(response.status) || 0, headers, body: data }
+  return {
+    status: Number(response.status) || 0,
+    headers,
+    body: data,
+    url: String((response as any).url || url.href)
+  }
 }
 
 async function webRequest(input: HttpRequestInput, initialUrl: URL): Promise<HttpResponse> {
@@ -226,7 +233,8 @@ async function webRequest(input: HttpRequestInput, initialUrl: URL): Promise<Htt
       return {
         status: response.status,
         headers: responseHeaders,
-        body: typeof data === 'string' && !input.raw ? parseBody(data) : data
+        body: typeof data === 'string' && !input.raw ? parseBody(data) : data,
+        url: url.href
       }
     }
     throw new Error('网络请求失败')

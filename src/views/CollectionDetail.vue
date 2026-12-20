@@ -100,6 +100,7 @@ watch(recent, () => { query.value = ''; sort.value = 'saved' })
 .play-all .i { color: var(--tint); }
 .play-all small { font-size: 12px; color: var(--ink-3); }
 .collection-actions select { max-width: 108px; min-height: 44px; border: 0; color: var(--ink-3); background: transparent; font: inherit; font-size: 12px; }
-.collection-rows { padding: 0 8px; }
+.collection-page { scroll-padding-bottom: calc(var(--dock-h) + 124px); }
+.collection-rows { padding: 0 8px calc(var(--dock-h) + 124px); }
 @media (min-width: 768px) { .collection-page { max-width: 980px; margin: 0 auto; } }
 </style>

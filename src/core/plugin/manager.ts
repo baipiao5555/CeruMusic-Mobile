@@ -1,6 +1,7 @@
 import { reactive, ref } from 'vue'
 import { PluginHost, type PluginHostHooks, type PluginNotice } from './host'
 import { requestRemote, validateRemoteUrl } from './network'
+import { prepareQishuiPlaylistInput } from './qishui-links'
 import { idb, sha256Hex } from '../storage/idb'
 import { toTrack, type Track } from '../track'
 import { logEvent } from '../logs'
@@ -414,8 +415,13 @@ export async function importPlaylist(
   // 桌面端把内容原样交给插件；部分插件会从整段分享文案里解析参数。
   // 先按原样调用，失败后再用提取出的链接/ID 重试。
   const raw = value.trim().slice(0, 8192)
+  const qishuiCandidates = importer.providerId === 'qishui' || /qishui|汽水/i.test(importer.id)
+    ? await prepareQishuiPlaylistInput(raw)
+    : []
   // LX validates the platform URL itself; never retry a foreign URL as a bare ID.
-  const candidates = (pluginState.plugins.find(p => p.pluginId === importer.pluginId)?.format === 'lx' ? [raw] : [raw, normalizePlaylistInput(value)]).filter(
+  const candidates = (pluginState.plugins.find(p => p.pluginId === importer.pluginId)?.format === 'lx'
+    ? [raw]
+    : [raw, normalizePlaylistInput(value), ...qishuiCandidates]).filter(
     (item, index, list) => item && list.indexOf(item) === index
   )
   let lastError: unknown

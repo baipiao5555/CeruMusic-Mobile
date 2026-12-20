@@ -153,7 +153,7 @@ export function commitPlaylistImport(
     if (!target) throw new Error('目标歌单不存在，请重新选择')
     const incoming = drafts.flatMap(draft => draft.tracks)
     target.tracks = options.mode === 'merge'
-      ? [...target.tracks, ...unique(incoming, target.tracks)] : unique(incoming)
+      ? [...unique(incoming, target.tracks), ...target.tracks] : unique(incoming)
     playlistIds.push(target.id)
   }
   const afterText = JSON.stringify(next)
@@ -196,7 +196,8 @@ export function addTrackToPlaylist(id: string, track: Track): boolean {
   const playlist = libraryState.playlists.find((item) => item.id === id)
   if (!playlist) return false
   if (playlist.tracks.some((item) => sameTrack(item, track))) return false
-  playlist.tracks.push(track)
+  // Newly added songs go to the top of the playlist.
+  playlist.tracks.unshift(track)
   persist()
   return true
 }

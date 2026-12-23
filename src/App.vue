@@ -20,7 +20,7 @@ import { getPluginAccountSurface, invalidatePluginAccountCache } from '@/core/pl
 import type { AccountSurfaceSpec } from '@/core/plugin/accountSurface'
 import { backgroundAppliesToRoute, themeBackgroundScene, themeBackgroundState } from '@/core/themeBackground'
 import { pluginToasts, permissionRequest, answerPermission, initPlugins, pluginState, selectProvider, installDemoPlugin, checkAllPluginUpdates, navigationRequest, notify } from '@/core/plugin/manager'
-import { authState, handleAuthCallback, initAuth } from '@/core/auth'
+import { authState, consumeNativeAuthCallback, handleAuthCallback, initAuth, isAuthCallbackUrl } from '@/core/auth'
 import { initDownloads } from '@/core/downloads'
 import { registerDownloadHostHooks } from '@/core/downloadHost'
 import { canAutoPromptUpdate, checkForUpdate, markAutoUpdatePromptShown, updateState } from '@/core/updater'
@@ -188,6 +188,7 @@ function scheduleStatusBarSync(): void {
     if (isActive) {
       void syncStatusBar()
       void promptAvailableUpdate()
+      void recoverNativeAuthCallback()
     } else {
       savePlaybackState()
     }
@@ -338,16 +339,35 @@ function handleBackNavigation(): void {
 }
 
 async function handleDeepLink(url: string): Promise<void> {
-  if (!url.startsWith('cerumusic://login')) return
+  if (!isAuthCallbackUrl(url)) return
   try {
     logEvent('info', 'AUTH', '收到登录回调')
     const user = await handleAuthCallback(url)
     if (user || authState.authenticated) {
       notify('登录成功，正在读取云歌单')
       router.replace('/cloud')
+    } else {
+      notify('登录回调没有授权码或已失效，请重新登录', 'error')
     }
   } catch (error: any) {
     logEvent('error', 'AUTH', '登录回调处理失败', error?.message ?? error)
+    notify(error?.message ?? '登录失败', 'error')
+  }
+}
+
+/** Recovers an in-app OAuth callback persisted natively after an Activity/WebView restart. */
+async function recoverNativeAuthCallback(): Promise<void> {
+  if (!nativePlatform) return
+  try {
+    const wasAuthenticated = authState.authenticated
+    const user = await consumeNativeAuthCallback()
+    if (user || (!wasAuthenticated && authState.authenticated)) {
+      logEvent('info', 'AUTH', '恢复登录回调成功')
+      notify('登录成功，正在读取云歌单')
+      router.replace('/cloud')
+    }
+  } catch (error: any) {
+    logEvent('error', 'AUTH', '恢复登录回调失败', error?.message ?? error)
     notify(error?.message ?? '登录失败', 'error')
   }
 }
@@ -364,6 +384,7 @@ onMounted(async () => {
   window.addEventListener('touchend', onTabTouchEnd, { passive: true })
   document.addEventListener('visibilitychange', onAppVisibilityChange)
   void initAuth()
+  void recoverNativeAuthCallback()
   void initDownloads()
   if (nativePlatform) {
     void NativeApp.getLaunchUrl().then((launch) => {

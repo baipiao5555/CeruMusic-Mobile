@@ -37,6 +37,9 @@ export interface DownloaderPlugin {
 export interface ExternalPlugin {
   open(options: { url: string }): Promise<void>
   openAuth(options: { url: string }): Promise<{ url?: string; cancelled?: boolean }>
+  /** Returns and clears a callback persisted by the in-app OAuth activity. */
+  consumeAuthCallback(): Promise<{ url?: string }>
+  clearAuthCallback(): Promise<void>
   installApk(options: { fileName?: string; path?: string }): Promise<{ needsPermission?: boolean; started?: boolean }>
   notifyUpdate(options: { title: string; body: string }): Promise<void>
 }

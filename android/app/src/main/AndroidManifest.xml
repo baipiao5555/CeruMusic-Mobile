@@ -42,7 +42,7 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="cerumusic" android:host="login" android:path="/callback" />
+                <data android:scheme="cerumusic" android:host="login" android:pathPrefix="/callback" />
             </intent-filter>
 
             <!-- OIDC 退出登录回调：cerumusic://logout/callback -->
@@ -50,7 +50,7 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="cerumusic" android:host="logout" android:path="/callback" />
+                <data android:scheme="cerumusic" android:host="logout" android:pathPrefix="/callback" />
             </intent-filter>
 
         </activity>

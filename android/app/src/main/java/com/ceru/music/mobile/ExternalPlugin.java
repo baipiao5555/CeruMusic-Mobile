@@ -7,6 +7,7 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
@@ -33,6 +34,49 @@ import java.net.URI;
 public class ExternalPlugin extends Plugin {
     private static final String UPDATE_CHANNEL = "ceru-updates";
     private static final int UPDATE_NOTIFICATION_ID = 2001;
+    private static final String AUTH_PREFS = "ceru.oauth.callback";
+    private static final String AUTH_CALLBACK_KEY = "url";
+    private static final String AUTH_CALLBACK_TIME = "createdAt";
+    private static final long AUTH_CALLBACK_TTL_MS = 15 * 60 * 1000L;
+
+    /** Persist the OAuth callback before the activity returns, so a recreated WebView can still consume it. */
+    static synchronized void saveAuthCallback(Context context, String url) {
+        if (context == null || url == null || url.isEmpty()) return;
+        context.getApplicationContext()
+            .getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(AUTH_CALLBACK_KEY, url)
+            .putLong(AUTH_CALLBACK_TIME, System.currentTimeMillis())
+            .commit();
+    }
+
+    private static SharedPreferences authPreferences(Context context) {
+        return context.getApplicationContext().getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE);
+    }
+
+    @PluginMethod
+    public void consumeAuthCallback(PluginCall call) {
+        SharedPreferences prefs = authPreferences(getContext());
+        String url = prefs.getString(AUTH_CALLBACK_KEY, null);
+        long createdAt = prefs.getLong(AUTH_CALLBACK_TIME, 0L);
+        prefs.edit().remove(AUTH_CALLBACK_KEY).remove(AUTH_CALLBACK_TIME).commit();
+        JSObject ret = new JSObject();
+        if (url != null && !url.isEmpty() && createdAt > 0L
+                && System.currentTimeMillis() - createdAt <= AUTH_CALLBACK_TTL_MS) {
+            ret.put("url", url);
+        }
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void clearAuthCallback(PluginCall call) {
+        authPreferences(getContext()).edit()
+            .remove(AUTH_CALLBACK_KEY)
+            .remove(AUTH_CALLBACK_TIME)
+            .commit();
+        call.resolve();
+    }
+
     @PluginMethod
     public void open(PluginCall call) {
         String url = call.getString("url");

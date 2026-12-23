@@ -82,11 +82,15 @@ public class OAuthActivity extends AppCompatActivity {
         cookies.setAcceptThirdPartyCookies(webView, true);
         webView.setWebViewClient(new WebViewClient() {
             private boolean handle(Uri uri) {
-                if (uri != null && "cerumusic".equalsIgnoreCase(uri.getScheme())
+                if (uri == null) return false;
+                String path = uri.getPath();
+                boolean supportedPath = "/callback".equals(path) || "/callback/".equals(path);
+                if ("cerumusic".equalsIgnoreCase(uri.getScheme())
                         && ("login".equalsIgnoreCase(uri.getHost()) || "logout".equalsIgnoreCase(uri.getHost()))
-                        && "/callback".equals(uri.getPath())) {
+                        && supportedPath) {
                     if (completed) return true;
                     completed = true;
+                    ExternalPlugin.saveAuthCallback(getApplicationContext(), uri.toString());
                     setResult(RESULT_OK, new Intent().setData(uri));
                     finish();
                     return true;
@@ -117,13 +121,16 @@ public class OAuthActivity extends AppCompatActivity {
 
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                if (request.isForMainFrame()) showLoadError();
+                if (!request.isForMainFrame()) return;
+                // Some OEM WebViews do not call shouldOverrideUrlLoading for a
+                // redirect to a custom scheme and only report it as a load error.
+                if (!handle(request.getUrl())) showLoadError();
             }
 
             @SuppressWarnings("deprecation")
             @Override
             public void onReceivedError(WebView view, int errorCode, String description, String failingUrl) {
-                showLoadError();
+                if (!handle(failingUrl == null ? null : Uri.parse(failingUrl))) showLoadError();
             }
         });
         body.addView(webView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));

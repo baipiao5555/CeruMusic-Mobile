@@ -47,7 +47,16 @@ async function search(more = false): Promise<void> {
   if (!more && loading.value && applied.value === props.query.trim()) return
   if (more && (loading.value || !cursor.value || applied.value !== props.query.trim())) return
   const q = props.query.trim(), owner = selected.value
-  const seq = ++sequence, ownerKey = source.value, usedCursor = more ? cursor.value : undefined
+  const seq = ++sequence, ownerKey = source.value
+  let usedCursors: Record<string, string> = {}
+  if (more) {
+    try {
+      const parsed = JSON.parse(cursor.value || '{}')
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) usedCursors = parsed
+    } catch {
+      usedCursors = {}
+    }
+  }
   resumeSearch = false
   if (!more) { results.value = []; cursor.value = undefined; applied.value = q; searched.value = Boolean(q) }
   error.value = ''
@@ -55,15 +64,54 @@ async function search(more = false): Promise<void> {
   if (!owner) { loading.value = false; error.value = '当前没有支持歌单关键词搜索的音源；本地歌单仍可搜索。'; return }
   loading.value = true
   remember(q)
+  const nextCursors: Record<string, string> = {}
+  const collected: any[] = []
+  const failures: string[] = []
+  let succeeded = 0
+  const addPage = (page: any, sourceKey: string) => {
+    const items = (page?.items || []).filter((x: any) =>
+      x?.ref?.kind === 'playlist' && typeof x.ref.id === 'string' && x.ref.id
+    )
+    collected.push(...items)
+    const next = page?.nextCursor
+    if (typeof next === 'string' && next && next !== usedCursors[sourceKey]) nextCursors[sourceKey] = next
+  }
+  const requests: Array<{ key: string; method: string; kinds: string[] }> = [
+    { key: 'playlists', method: 'playlists.search', kinds: ['playlist'] }
+  ]
+  if (owner?.methods.includes('tracks.search')) {
+    requests.push({ key: 'track-playlists', method: 'tracks.search', kinds: ['playlist'] })
+  }
   try {
-    const page = await invokeProvider(owner, 'playlists.search', [{ query: q, kinds: ['playlist'], filters: {}, limit: 30, ...(usedCursor ? { cursor: usedCursor } : {}) }])
+    for (const request of requests) {
+      const usedCursor = usedCursors[request.key]
+      try {
+        const page = await invokeProvider(owner, request.method, [{
+          query: q,
+          kinds: request.kinds,
+          filters: {},
+          limit: 30,
+          ...(usedCursor ? { cursor: usedCursor } : {})
+        }])
+        succeeded++
+        addPage(page, request.key)
+      } catch (error: any) {
+        failures.push(error?.message || `${request.method} 失败`)
+      }
+    }
     if (seq !== sequence || source.value !== ownerKey || props.query.trim() !== q || !selected.value) return
-    const items = (page?.items || []).filter((x: any) => x?.ref?.kind === 'playlist' && typeof x.ref.id === 'string' && x.ref.id)
     const seen = new Set((more ? results.value : []).map(rowKey))
-    const incoming = items.filter((x: any) => { const id = rowKey(x); if (seen.has(id)) return false; seen.add(id); return true })
+    const incoming = collected.filter((x: any) => { const id = rowKey(x); if (seen.has(id)) return false; seen.add(id); return true })
     results.value = more ? [...results.value, ...incoming] : incoming
-    cursor.value = typeof page?.nextCursor === 'string' && page.nextCursor && page.nextCursor !== usedCursor ? page.nextCursor : undefined
-    if (page?.nextCursor && page.nextCursor === usedCursor) error.value = '音源返回重复分页游标，已停止继续加载。'
+    if (!more || succeeded) {
+      cursor.value = Object.keys(nextCursors).length ? JSON.stringify(nextCursors) : undefined
+    }
+    // Only surface a failure when every attempted source failed; an empty page
+    // from one source is a valid "no match" response.
+    if (!succeeded && failures.length) {
+      if (!more) cursor.value = undefined
+      error.value = failures[0]
+    }
   } catch (e: any) {
     if (seq === sequence) error.value = e?.message || '歌单搜索失败'
   } finally { if (seq === sequence) loading.value = false }

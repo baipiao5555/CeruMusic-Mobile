@@ -22,6 +22,7 @@ const PENDING_KEY = 'ceru.auth.pending.oidc.v2'
 const LEGACY_KEYS = ['ceru.auth.v1', 'ceru.auth.pending.v1']
 const PENDING_TTL = 15 * 60 * 1000
 const REFRESH_MARGIN = 60 * 1000
+const AUTH_CALLBACK = 'cerumusic://login/callback'
 
 export interface AuthUser {
   sub: string
@@ -61,6 +62,29 @@ let refreshing: Promise<string> | null = null
 let sessionVersion = 0
 let callbackInFlight: { url: string; promise: Promise<AuthUser | null> } | null = null
 let completedCallback = ''
+let loginFlow: Promise<void> | null = null
+
+/**
+ * Some Android browsers/launchers rewrite the custom-scheme callback by
+ * upper-casing the scheme/host or appending a trailing slash before the query.
+ * Return the canonical callback URL (query/hash preserved) or null when the URL
+ * is not a login callback.
+ */
+export function normalizeAuthCallbackUrl(rawUrl: string): string | null {
+  const trimmed = String(rawUrl ?? '').trim()
+  if (!trimmed) return null
+  const match = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\/([^/?#]+)([^?#]*)([\s\S]*)$/.exec(trimmed)
+  if (!match) return null
+  if (match[1].toLowerCase() !== 'cerumusic' || match[2].toLowerCase() !== 'login') return null
+  let path = match[3] || ''
+  while (path.length > 1 && path.endsWith('/')) path = path.slice(0, -1)
+  if (path.toLowerCase() !== '/callback') return null
+  return AUTH_CALLBACK + match[4]
+}
+
+export function isAuthCallbackUrl(rawUrl: string): boolean {
+  return normalizeAuthCallbackUrl(rawUrl) !== null
+}
 
 /** Async cloud/login work must discard results when the account lifecycle changes. */
 export function getAuthSessionVersion(): number { return sessionVersion }
@@ -285,6 +309,10 @@ export function buildAuthorizeUrl(challenge: string, state: string, nonce: strin
   url.searchParams.set('state', state)
   url.searchParams.set('nonce', nonce)
   url.searchParams.set('resource', API_RESOURCE)
+  // Keep ui_locales last: some Android browsers/launchers truncate or append a
+  // slash at the end of the URL, which previously corrupted the trailing
+  // `resource` parameter (invalid_target). Also defaults the consent page to Chinese.
+  url.searchParams.set('ui_locales', 'zh-CN')
   return url.toString()
 }
 
@@ -297,11 +325,22 @@ export function buildLogoutUrl(idTokenHint = ''): string {
   return url.toString()
 }
 
-/** Opens the Logto sign-in page in the system browser. */
-export async function login(): Promise<void> {
+/** Opens the Logto sign-in page (in-app OAuth activity on Android with browser fallback). */
+export function login(): Promise<void> {
+  if (loginFlow) return loginFlow
+  const flow = startLogin().catch(error => {
+    authState.error = error?.message || '登录失败'
+    throw error
+  }).finally(() => { if (loginFlow === flow) loginFlow = null })
+  loginFlow = flow
+  return flow
+}
+
+async function startLogin(): Promise<void> {
   completedCallback = ''
   authState.error = ''
   const version = invalidateSession()
+  try { await External.clearAuthCallback?.() } catch {}
   const verifier = base64Url(randomBytes(48))
   const state = base64Url(randomBytes(24))
   const nonce = base64Url(randomBytes(24))
@@ -326,20 +365,53 @@ export async function login(): Promise<void> {
       await External.open({ url })
       return
     }
+    if (authResult.url) {
+      // Use the shared callback entry so the native resume path (which may
+      // consume the same persisted callback) cannot exchange the code twice.
+      const user = await handleAuthCallback(authResult.url)
+      try { await External.clearAuthCallback?.() } catch {}
+      if (!user && !authState.authenticated) throw new Error('登录回调未完成，请重新登录')
+      return
+    }
+    // The Activity/WebView can be recreated while the OAuth page is in front;
+    // recover the callback that was persisted natively before the result was lost.
+    try {
+      const user = await consumeNativeAuthCallback()
+      if (user || authState.authenticated) return
+    } catch (error: any) {
+      if (error?.message) throw error
+    }
     if (authResult.cancelled) return
-    if (authResult.url) await exchangeAuthCallback(authResult.url)
+    throw new Error('登录授权未返回结果，请重试或改用系统浏览器')
   } else {
     window.location.href = url
   }
 }
 
+/**
+ * Recovers an in-app OAuth callback stored natively. Android may destroy the
+ * main Activity/WebView while the OAuth page is open; without this the code
+ * returned by the provider would be lost and the account would stay signed out.
+ */
+export async function consumeNativeAuthCallback(): Promise<AuthUser | null> {
+  if (!Capacitor.isNativePlatform()) return null
+  const consume = (External as any).consumeAuthCallback
+  if (typeof consume !== 'function') return null
+  let result: { url?: string } | null = null
+  try { result = await External.consumeAuthCallback() } catch { return null }
+  if (!result?.url) return null
+  return handleAuthCallback(result.url)
+}
+
 /** Handles cerumusic://login/callback?code=... after the authorization redirect. */
 export function handleAuthCallback(rawUrl: string): Promise<AuthUser | null> {
-  if (callbackInFlight?.url === rawUrl) return callbackInFlight.promise
-  if (completedCallback === rawUrl && authState.authenticated) return Promise.resolve(authState.user)
-  const operation = { url: rawUrl, promise: Promise.resolve(null) as Promise<AuthUser | null> }
-  operation.promise = exchangeAuthCallback(rawUrl).then(user => {
-    if (authState.authenticated) completedCallback = rawUrl
+  const normalized = normalizeAuthCallbackUrl(rawUrl)
+  if (!normalized) return Promise.resolve(null)
+  if (callbackInFlight?.url === normalized) return callbackInFlight.promise
+  if (completedCallback === normalized && authState.authenticated) return Promise.resolve(authState.user)
+  const operation = { url: normalized, promise: Promise.resolve(null) as Promise<AuthUser | null> }
+  operation.promise = exchangeAuthCallback(normalized).then(user => {
+    if (authState.authenticated) completedCallback = normalized
     return user
   }).catch(error => {
     if (callbackInFlight === operation) authState.error = error?.message || '登录失败'
@@ -350,13 +422,14 @@ export function handleAuthCallback(rawUrl: string): Promise<AuthUser | null> {
 }
 
 async function exchangeAuthCallback(rawUrl: string): Promise<AuthUser | null> {
+  const normalized = normalizeAuthCallbackUrl(rawUrl)
+  if (!normalized) return null
   let parsed: URL
   try {
-    parsed = new URL(rawUrl)
+    parsed = new URL(normalized)
   } catch {
     throw new Error('登录回调地址无效')
   }
-  if (parsed.protocol !== 'cerumusic:' || parsed.host !== 'login' || parsed.pathname !== '/callback') return null
   const params = parsed.searchParams
   const hashParams = new URLSearchParams(parsed.hash.startsWith('#') ? parsed.hash.slice(1) : parsed.hash)
   const error = params.get('error') ?? hashParams.get('error')

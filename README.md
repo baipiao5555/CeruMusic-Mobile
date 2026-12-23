@@ -95,7 +95,7 @@
 **隐私**
 
 - 数据全部保存在本机（IndexedDB / localStorage）；账号只保存 OAuth token，不保存密码
-- 澜音账号登录与电脑版共用同一账号（Logto OAuth 2.0 + PKCE），登录在系统浏览器完成，通过 `cerumusic://oauth/callback` 深链返回
+- 澜音账号登录与电脑版共用同一账号（Logto OIDC + PKCE），Android 优先在应用内 OAuth 页完成授权（可切换系统浏览器），通过 `cerumusic://login/callback` 深链返回
 
 ## 技术结构
 

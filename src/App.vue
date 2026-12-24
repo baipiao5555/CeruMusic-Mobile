@@ -24,8 +24,8 @@ import { authState, consumeNativeAuthCallback, handleAuthCallback, initAuth, isA
 import { initDownloads } from '@/core/downloads'
 import { registerDownloadHostHooks } from '@/core/downloadHost'
 import { canAutoPromptUpdate, checkForUpdate, markAutoUpdatePromptShown, updateState } from '@/core/updater'
-import { initPlayer, registerPlayerHostHooks, restorePlayer, currentTrack, resume, pause, next, previous, seek, refreshBackgroundLyrics, applyPlaybackRate, savePlaybackState, recoverStalledPlayback } from '@/core/playback/player'
-import { onMediaAction, stopBackgroundAudio } from '@/core/native/backgroundAudio'
+import { initPlayer, registerPlayerHostHooks, restorePlayer, currentTrack, resume, pause, next, previous, seek, refreshBackgroundLyrics, applyPlaybackRate, savePlaybackState, recoverStalledPlayback, playerState, playQueueIndex, playTrack, setMode } from '@/core/playback/player'
+import { onMediaAction, stopBackgroundAudio, buildVivoLibrarySnapshot, resolveVivoPlayTarget, syncBackgroundLibrary } from '@/core/native/backgroundAudio'
 import { runBackGuard } from '@/core/native/backGuard'
 import { resolveBackAction } from '@/core/navigation/backNav'
 import {
@@ -35,7 +35,7 @@ import {
   initSystemInsets,
   onNativeThemeChange
 } from '@/core/native/systemBars'
-import { registerLibraryHostHooks, restoreLibrary } from '@/core/library'
+import { registerLibraryHostHooks, restoreLibrary, libraryState, isFavorite, toggleFavorite } from '@/core/library'
 import {
   applyTheme,
   registerSettingsHostHooks,
@@ -118,6 +118,29 @@ let appDisposed = false
 let autoUpdateRunning = false
 let autoUpdateAwaitingDisplay = false
 let disposeSheetFocus: (() => void) | undefined
+let vivoLibrarySyncTimer: ReturnType<typeof setTimeout> | undefined
+
+const vivoLibrarySnapshot = computed(() =>
+  buildVivoLibrarySnapshot(playerState, libraryState.favorites)
+)
+
+function flushVivoLibrary(): void {
+  if (!nativePlatform) return
+  syncBackgroundLibrary(vivoLibrarySnapshot.value)
+}
+
+function scheduleVivoLibrarySync(): void {
+  if (!nativePlatform) return
+  if (vivoLibrarySyncTimer) clearTimeout(vivoLibrarySyncTimer)
+  vivoLibrarySyncTimer = setTimeout(() => {
+    vivoLibrarySyncTimer = undefined
+    flushVivoLibrary()
+  }, 120)
+}
+
+// Queue, current index, favorite list and loop mode all feed the vivo widget
+// lists/metadata; push one debounced snapshot whenever any of them changes.
+watch(vivoLibrarySnapshot, scheduleVivoLibrarySync, { immediate: true })
 
 function isAppForeground(): boolean {
   return !appDisposed && appActive && document.visibilityState !== 'hidden'
@@ -402,6 +425,7 @@ onMounted(async () => {
   registerSettingsHostHooks()
   registerDownloadHostHooks()
   restorePlayer()
+  scheduleVivoLibrarySync()
   onMediaAction((action) => {
     if (action === 'play') void resume()
     else if (action === 'pause') pause()
@@ -409,7 +433,24 @@ onMounted(async () => {
     else if (action === 'previous') void previous()
     else if (action === 'stalled') recoverStalledPlayback()
     else if (action.startsWith('seek:')) seek(Number(action.slice(5)) / 1000)
-    else if (action === 'stop') {
+    else if (action === 'favorite:true' || action === 'favorite:false') {
+      const track = currentTrack()
+      if (track && isFavorite(track) !== (action === 'favorite:true')) toggleFavorite(track)
+    } else if (action.startsWith('playFromMediaId:')) {
+      const target = resolveVivoPlayTarget(
+        action.slice('playFromMediaId:'.length),
+        playerState.queue,
+        libraryState.favorites
+      )
+      if (target?.kind === 'queue') void playQueueIndex(target.index)
+      else if (target?.kind === 'favorite') void playTrack(target.track)
+    } else if (action.startsWith('skipToQueueItem:')) {
+      const index = Number(action.slice('skipToQueueItem:'.length))
+      if (Number.isInteger(index)) void playQueueIndex(index)
+    } else if (action.startsWith('setLoopMode:')) {
+      const mode = Number(action.slice('setLoopMode:'.length))
+      setMode(mode === 2 ? 'repeat-one' : mode === 3 ? 'shuffle' : 'repeat-all')
+    } else if (action === 'stop') {
       pause()
       stopBackgroundAudio()
     }
@@ -507,6 +548,8 @@ onUnmounted(() => {
   pageMotionSeq += 1
   if (pageMotionTimer) clearTimeout(pageMotionTimer)
   pageMotionTimer = undefined
+  if (vivoLibrarySyncTimer) clearTimeout(vivoLibrarySyncTimer)
+  vivoLibrarySyncTimer = undefined
   disposeSheetFocus?.()
   disposeSheetFocus = undefined
   document.removeEventListener('visibilitychange', onAppVisibilityChange)

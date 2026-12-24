@@ -43,6 +43,26 @@ public class BackgroundAudioPlugin extends Plugin {
         call.resolve();
     }
 
+    /** Pushes the current queue/favorites snapshot for vivo's media browser lists. */
+    @PluginMethod
+    public void syncLibrary(PluginCall call) {
+        String payload = call.getString("payload", "");
+        if (payload == null || payload.isEmpty()) {
+            call.resolve();
+            return;
+        }
+        try {
+            Context context = getContext();
+            Intent intent = new Intent(context, MediaPlaybackService.class)
+                    .setAction(MediaPlaybackService.ACTION_LIBRARY)
+                    .putExtra("library", payload);
+            context.startService(intent);
+            call.resolve();
+        } catch (Exception error) {
+            call.reject(error.getMessage() == null ? "同步原子随身听列表失败" : error.getMessage());
+        }
+    }
+
     @PluginMethod
     public void progress(PluginCall call) {
         Context context = getContext();

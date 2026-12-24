@@ -18,10 +18,12 @@ import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.MediaDescription;
+import android.media.Rating;
 import android.media.browse.MediaBrowser;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
 import android.service.media.MediaBrowserService;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -68,6 +70,7 @@ public class MediaPlaybackService extends MediaBrowserService {
     public static final String ACTION_TOGGLE = "com.ceru.music.mobile.action.TOGGLE";
     public static final String ACTION_PREVIOUS = "com.ceru.music.mobile.action.PREVIOUS";
     public static final String ACTION_NEXT = "com.ceru.music.mobile.action.NEXT";
+    public static final String ACTION_LIBRARY = "com.ceru.music.mobile.action.LIBRARY";
 
     private static final String CHANNEL_ID = "ceru_music_playback";
     private static final int NOTIFICATION_ID = 2301;
@@ -78,8 +81,22 @@ public class MediaPlaybackService extends MediaBrowserService {
     private static final String VIVO_EXTRA_MEDIA_ID = "vivomusicmix.extra.key.meidia_id";
     private static final String VIVO_ACTION_LRC = "vivomusicmix.extra.lrc_change";
     private static final String VIVO_FRAME = "ceru.vivo.frame";
-    /** 播放控制 / 歌曲信息 / 封面 / 歌词 / seek / 锁屏。循环按钮未实现，不上报。 */
-    private static final long VIVO_SUPPORT_EVENTS = 1L | 2L | 4L | 8L | 16L | 64L;
+    private static final String VIVO_ROOT_ID = "ceru_root";
+    private static final String VIVO_CURRENT_LIST = "vivomusicmix_current_list";
+    private static final String VIVO_FAVORITE_LIST = "vivomusicmix_favorite_list";
+    private static final String VIVO_LOCAL_LIST = "vivomusicmix_local_list";
+    private static final String VIVO_EMPTY_MEDIA_ID = "vivomusicmix:empty";
+    private static final String VIVO_KEY_PAGE = "vivomusicmix_key_media_page";
+    private static final String VIVO_KEY_HAS_MORE = "vivomusicmix_key_has_more";
+    private static final String VIVO_LOOP_MODE_KEY = "vivomusicmix.media.metadata.LOOP_MODE";
+    private static final String VIVO_ACTION_PLAY_MODE = "vivomusicmix.media.action.PLAY_MODE";
+    private static final String VIVO_SERVICE_ACTION = "com.vivo.musicwidgetmix.support.service";
+    private static final String BROWSER_SERVICE_ACTION = "android.media.browse.MediaBrowserService";
+    private static final long VIVO_LYRIC_RESEND_MS = 25_000L;
+    private static final int VIVO_PAGE_SIZE = 50;
+    private static final int VIVO_MAX_LIBRARY_ITEMS = 500;
+    /** 播放控制 / 信息 / 封面 / 歌词 / seek / 收藏 / 循环 / 当前列表 / 收藏列表 / 本地列表。 */
+    private static final long VIVO_SUPPORT_EVENTS = 4095L;
     /**
      * Lyricon 位置刷新节拍，以及读取间隔。
      * 必须跟 ProviderConstants.DEFAULT_POSITION_UPDATE_INTERVAL（41ms）对齐：
@@ -123,6 +140,25 @@ public class MediaPlaybackService extends MediaBrowserService {
             this.text = text;
             this.translation = translation;
             this.words = words == null ? Collections.emptyList() : words;
+        }
+    }
+
+    /** Immutable entry in the vivo current/favorite list snapshot pushed from JS. */
+    private static final class VivoLibraryItem {
+        final String key;
+        final String title;
+        final String artist;
+        final String album;
+        final String artwork;
+        final long durationMs;
+
+        VivoLibraryItem(String key, String title, String artist, String album, String artwork, long durationMs) {
+            this.key = key;
+            this.title = title;
+            this.artist = artist;
+            this.album = album;
+            this.artwork = artwork;
+            this.durationMs = durationMs;
         }
     }
 
@@ -201,6 +237,17 @@ public class MediaPlaybackService extends MediaBrowserService {
     private long lastStallNoticeAt = 0;
     private long lastVivoPublishAt = 0;
     private int vivoFrame = 0;
+    private final Object vivoLock = new Object();
+    private final List<VivoLibraryItem> vivoQueue = new ArrayList<>();
+    private final List<VivoLibraryItem> vivoFavorites = new ArrayList<>();
+    private int vivoLoopMode = 1;
+    private boolean vivoFavorite = false;
+    private String vivoSnapshotCurrentKey = "";
+    private int vivoSnapshotCurrentIndex = -1;
+    private boolean vivoExtrasValid = false;
+    private String vivoLastExtrasMediaId = "";
+    private String vivoLastExtrasLyric = "";
+    private int vivoLastExtrasLoopMode = -1;
     private static final long STALL_TIMEOUT_MS = 60_000L;
     private static final long STALL_NOTICE_INTERVAL_MS = 120_000L;
     /** 当前曲目标识：换歌时进度必须重置，不能被「stale progress」守卫吞掉。 */
@@ -253,11 +300,13 @@ public class MediaPlaybackService extends MediaBrowserService {
                 // verify the media clock and switch sources only if it really stopped.
                 emit("stalled");
             }
+            // lrc_change is an event: resend only as a 25s fallback for late
+            // connections; content changes are published immediately.
             if (lyricsEnabled && !lyricLines.isEmpty()
-                    && now - lastVivoPublishAt >= 10_000L) {
-                publishVivoLyrics();
-                refreshVivoIsland();
+                    && now - lastVivoPublishAt >= VIVO_LYRIC_RESEND_MS) {
+                publishVivoExtras(true);
             }
+            refreshVivoIsland();
             updatePlaybackState();
             mainHandler.postDelayed(this, 1000);
         }
@@ -338,7 +387,43 @@ public class MediaPlaybackService extends MediaBrowserService {
 
             @Override
             public void onPlayFromMediaId(String id, Bundle extras) {
-                emit("play");
+                if (id == null || id.isEmpty() || VIVO_EMPTY_MEDIA_ID.equals(id)) return;
+                recordDiagnostic("vivo", "playFromMediaId " + id);
+                emit("playFromMediaId:" + id);
+            }
+
+            @Override
+            public void onSkipToQueueItem(long id) {
+                if (id < 0) return;
+                recordDiagnostic("vivo", "skipToQueueItem " + id);
+                emit("skipToQueueItem:" + id);
+            }
+
+            @Override
+            public void onSetRating(Rating rating) {
+                if (rating == null || rating.getRatingStyle() != Rating.RATING_HEART) return;
+                boolean favorite = rating.hasHeart();
+                synchronized (vivoLock) { vivoFavorite = favorite; }
+                recordDiagnostic("vivo", "setRating heart=" + favorite);
+                emit(favorite ? "favorite:true" : "favorite:false");
+                updateMetadata();
+                publishVivoExtras(false);
+                refreshNotification();
+                refreshVivoIsland();
+            }
+
+            @Override
+            public void onCustomAction(String action, Bundle extras) {
+                if (VIVO_ACTION_PLAY_MODE.equals(action)) {
+                    int mode = readVivoLoopMode(extras);
+                    if (mode >= 1 && mode <= 3) {
+                        synchronized (vivoLock) { vivoLoopMode = mode; }
+                        recordDiagnostic("vivo", "playMode " + mode);
+                        emit("setLoopMode:" + mode);
+                    }
+                    return;
+                }
+                super.onCustomAction(action, extras);
             }
 
             @Override
@@ -354,25 +439,228 @@ public class MediaPlaybackService extends MediaBrowserService {
     /** vivo MusicWidgetMix / 系统媒体浏览器从这里取会话 token 和列表。 */
     @Override
     public BrowserRoot onGetRoot(String clientPackageName, int clientUid, Bundle rootHints) {
-        return new BrowserRoot("ceru_root", null);
+        return new BrowserRoot(VIVO_ROOT_ID, null);
     }
 
     @Override
     public void onLoadChildren(String parentId, Result<List<MediaBrowser.MediaItem>> result) {
-        List<MediaBrowser.MediaItem> items = new ArrayList<>();
-        if (mediaId != null && !mediaId.isEmpty() && title != null && !title.isEmpty()) {
-            Bundle page = new Bundle();
-            page.putBoolean("vivomusicmix_key_has_more", false);
-            page.putInt("vivomusicmix_key_media_page", 1);
-            MediaDescription description = new MediaDescription.Builder()
-                    .setMediaId(mediaId)
-                    .setTitle(title)
-                    .setSubtitle(artist)
-                    .setExtras(page)
-                    .build();
-            items.add(new MediaBrowser.MediaItem(description, MediaBrowser.MediaItem.FLAG_PLAYABLE));
+        onLoadChildren(parentId, result, null);
+    }
+
+    @Override
+    public void onLoadChildren(
+            String parentId,
+            Result<List<MediaBrowser.MediaItem>> result,
+            Bundle options
+    ) {
+        result.sendResult(buildVivoChildren(parentId, options));
+    }
+
+    private List<MediaBrowser.MediaItem> buildVivoChildren(String parentId, Bundle options) {
+        if (VIVO_ROOT_ID.equals(parentId) || parentId == null || parentId.isEmpty()) {
+            List<MediaBrowser.MediaItem> root = new ArrayList<>();
+            root.add(vivoFolderItem(VIVO_CURRENT_LIST, "正在播放", "当前播放队列"));
+            root.add(vivoFolderItem(VIVO_FAVORITE_LIST, "收藏", "我喜欢的歌曲"));
+            root.add(vivoFolderItem(VIVO_LOCAL_LIST, "本地音乐", "本地歌曲"));
+            return root;
         }
-        result.sendResult(items);
+        List<VivoLibraryItem> source = null;
+        if (VIVO_CURRENT_LIST.equals(parentId)) {
+            synchronized (vivoLock) { source = new ArrayList<>(vivoQueue); }
+        } else if (VIVO_FAVORITE_LIST.equals(parentId)) {
+            synchronized (vivoLock) { source = new ArrayList<>(vivoFavorites); }
+        } else if (VIVO_LOCAL_LIST.equals(parentId)) {
+            source = new ArrayList<>();
+        }
+        if (source == null) return vivoEmptyList();
+        int page = 0;
+        if (options != null) {
+            Object raw = options.get(VIVO_KEY_PAGE);
+            if (raw instanceof Number) {
+                page = Math.max(0, ((Number) raw).intValue());
+            } else if (raw != null) {
+                try {
+                    page = Math.max(0, Integer.parseInt(String.valueOf(raw)));
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        }
+        long from = (long) page * VIVO_PAGE_SIZE;
+        if (source.isEmpty() || from >= source.size()) return vivoEmptyList();
+        int start = (int) from;
+        int end = (int) Math.min(source.size(), from + VIVO_PAGE_SIZE);
+        boolean hasMore = end < source.size();
+        List<MediaBrowser.MediaItem> items = new ArrayList<>(end - start);
+        for (int index = start; index < end; index++) {
+            VivoLibraryItem item = source.get(index);
+            Bundle extras = new Bundle();
+            extras.putBoolean(VIVO_KEY_HAS_MORE, hasMore);
+            extras.putInt(VIVO_KEY_PAGE, page + 1);
+            extras.putLong(VIVO_SUPPORT_EVENT, VIVO_SUPPORT_EVENTS);
+            MediaDescription.Builder description = new MediaDescription.Builder()
+                    .setMediaId(parentId + ":" + index)
+                    .setTitle(item.title.isEmpty() ? "未知歌曲" : item.title)
+                    .setSubtitle(item.artist)
+                    .setDescription(item.album)
+                    .setExtras(extras);
+            String artUri = normalizeVivoArtworkUri(item.artwork);
+            if (!artUri.isEmpty()) description.setIconUri(Uri.parse(artUri));
+            items.add(new MediaBrowser.MediaItem(description.build(), MediaBrowser.MediaItem.FLAG_PLAYABLE));
+        }
+        return items;
+    }
+
+    private List<MediaBrowser.MediaItem> vivoEmptyList() {
+        Bundle extras = new Bundle();
+        extras.putBoolean(VIVO_KEY_HAS_MORE, false);
+        extras.putInt(VIVO_KEY_PAGE, 0);
+        extras.putLong(VIVO_SUPPORT_EVENT, VIVO_SUPPORT_EVENTS);
+        MediaDescription description = new MediaDescription.Builder()
+                .setMediaId(VIVO_EMPTY_MEDIA_ID)
+                .setTitle("暂无歌曲")
+                .setSubtitle("播放后自动同步")
+                .setExtras(extras)
+                .build();
+        return Collections.singletonList(new MediaBrowser.MediaItem(description, 0));
+    }
+
+    private MediaBrowser.MediaItem vivoFolderItem(String id, String title, String subtitle) {
+        Bundle extras = new Bundle();
+        extras.putLong(VIVO_SUPPORT_EVENT, VIVO_SUPPORT_EVENTS);
+        MediaDescription description = new MediaDescription.Builder()
+                .setMediaId(id)
+                .setTitle(title)
+                .setSubtitle(subtitle)
+                .setExtras(extras)
+                .build();
+        return new MediaBrowser.MediaItem(description, MediaBrowser.MediaItem.FLAG_BROWSABLE);
+    }
+
+    private void applyVivoLibrary(String raw) {
+        try {
+            JSONObject data = new JSONObject(raw);
+            List<VivoLibraryItem> queue = parseVivoLibraryItems(data.optJSONArray("queue"));
+            List<VivoLibraryItem> favorites = parseVivoLibraryItems(data.optJSONArray("favorites"));
+            int loopMode = normalizeVivoLoopMode(data.optInt("mode", 1));
+            boolean favorite = data.optBoolean("favorite", false);
+            String snapshotCurrentKey = trimVivoText(data.optString("currentKey", ""), 400);
+            int snapshotCurrentIndex = data.optInt("currentIndex", -1);
+            synchronized (vivoLock) {
+                vivoQueue.clear();
+                vivoQueue.addAll(queue);
+                vivoFavorites.clear();
+                vivoFavorites.addAll(favorites);
+                vivoLoopMode = loopMode;
+                vivoFavorite = favorite;
+                vivoSnapshotCurrentKey = snapshotCurrentKey;
+                vivoSnapshotCurrentIndex = snapshotCurrentIndex;
+            }
+            recordDiagnostic("vivo", "library queue=" + queue.size()
+                    + " favorites=" + favorites.size() + " mode=" + loopMode
+                    + " favorite=" + favorite);
+            notifyVivoChildrenChanged();
+            if (mediaSession != null) {
+                updateSession();
+                refreshNotification();
+            }
+        } catch (Throwable error) {
+            recordDiagnostic("vivo", "library parse failed: " + error);
+        }
+    }
+
+    private static List<VivoLibraryItem> parseVivoLibraryItems(JSONArray array) {
+        List<VivoLibraryItem> items = new ArrayList<>();
+        if (array == null) return items;
+        int limit = Math.min(array.length(), VIVO_MAX_LIBRARY_ITEMS);
+        for (int index = 0; index < limit; index++) {
+            JSONObject item = array.optJSONObject(index);
+            if (item == null) continue;
+            String key = trimVivoText(item.optString("key", ""), 400);
+            if (key.isEmpty()) continue;
+            items.add(new VivoLibraryItem(
+                    key,
+                    trimVivoText(item.optString("title", ""), 300),
+                    trimVivoText(item.optString("artist", ""), 300),
+                    trimVivoText(item.optString("album", ""), 300),
+                    trimVivoText(item.optString("artwork", ""), 2000),
+                    Math.max(0L, item.optLong("durationMs", 0L))
+            ));
+        }
+        return items;
+    }
+
+    private static String trimVivoText(String value, int max) {
+        if (value == null) return "";
+        String trimmed = value.trim();
+        return trimmed.length() <= max ? trimmed : trimmed.substring(0, max);
+    }
+
+    private static int normalizeVivoLoopMode(int mode) {
+        return mode >= 1 && mode <= 3 ? mode : 1;
+    }
+
+    /** Card covers must be fetchable by the widget: http(s) only, ~480px placeholder. */
+    private static String normalizeVivoArtworkUri(String raw) {
+        if (raw == null) return "";
+        String value = raw.trim();
+        if (value.isEmpty()) return "";
+        value = value.replace("{size}", "480").replace("{SIZE}", "480");
+        if (value.startsWith("//")) value = "https:" + value;
+        try {
+            Uri uri = Uri.parse(value);
+            String scheme = uri.getScheme();
+            if ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) {
+                return uri.toString();
+            }
+        } catch (Throwable ignored) {
+        }
+        return "";
+    }
+
+    private static int readVivoLoopMode(Bundle extras) {
+        if (extras == null) return -1;
+        Object raw = extras.get(VIVO_LOOP_MODE_KEY);
+        if (raw instanceof Number) return ((Number) raw).intValue();
+        if (raw != null) {
+            try {
+                return Integer.parseInt(String.valueOf(raw));
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return -1;
+    }
+
+    private void notifyVivoChildrenChanged() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+        String[] parents = new String[]{
+                VIVO_ROOT_ID, VIVO_CURRENT_LIST, VIVO_FAVORITE_LIST, VIVO_LOCAL_LIST
+        };
+        for (String parent : parents) {
+            try {
+                notifyChildrenChanged(parent);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private String currentVivoMediaId() {
+        String key = songKey == null || songKey.isEmpty() ? mediaId : songKey;
+        if (key != null && !key.isEmpty()) {
+            synchronized (vivoLock) {
+                if (key.equals(vivoSnapshotCurrentKey)
+                        && vivoSnapshotCurrentIndex >= 0
+                        && vivoSnapshotCurrentIndex < vivoQueue.size()
+                        && key.equals(vivoQueue.get(vivoSnapshotCurrentIndex).key)) {
+                    return VIVO_CURRENT_LIST + ":" + vivoSnapshotCurrentIndex;
+                }
+                for (int index = 0; index < vivoQueue.size(); index++) {
+                    if (key.equals(vivoQueue.get(index).key)) {
+                        return VIVO_CURRENT_LIST + ":" + index;
+                    }
+                }
+            }
+        }
+        return key == null ? "" : key;
     }
 
     @Override
@@ -381,6 +669,12 @@ public class MediaPlaybackService extends MediaBrowserService {
 
         if (ACTION_STOP.equals(action)) {
             stopPlayback();
+            return START_NOT_STICKY;
+        }
+
+        if (ACTION_LIBRARY.equals(action)) {
+            String library = intent != null ? intent.getStringExtra("library") : null;
+            if (library != null && !library.isEmpty()) applyVivoLibrary(library);
             return START_NOT_STICKY;
         }
 
@@ -809,7 +1103,7 @@ public class MediaPlaybackService extends MediaBrowserService {
             clearLyriconSong();
         }
         updateMetadata();
-        publishVivoLyrics();
+        publishVivoExtras(false);
         refreshVivoIsland();
         updatePlaybackState();
         refreshNotification();
@@ -1073,19 +1367,38 @@ public class MediaPlaybackService extends MediaBrowserService {
 
     /**
      * vivo 的协作控制器读 MediaSession extras，且只在 Bundle 内容变化时回调。
-     * 带一个递增帧号，既避免每次 setExtras 被系统去重，也方便它在重绘后重新取歌词。
+     * 只在换歌、歌词就绪/变化、循环模式变化时发送一次；force=true 由 25 秒
+     * ticker 用于兜底重发。帧号递增避免相同内容的 Bundle 被系统去重。
      */
-    private void publishVivoLyrics() {
+    private void publishVivoExtras(boolean force) {
         if (mediaSession == null) return;
+        String targetMediaId = currentVivoMediaId();
+        if (targetMediaId.isEmpty()) return;
         String lrc = lyricsEnabled && !lyricLines.isEmpty() ? buildVivoLrc() : "";
+        int loopMode;
+        synchronized (vivoLock) { loopMode = vivoLoopMode; }
+        long now = SystemClock.elapsedRealtime();
+        boolean unchanged = vivoExtrasValid
+                && targetMediaId.equals(vivoLastExtrasMediaId)
+                && lrc.equals(vivoLastExtrasLyric)
+                && loopMode == vivoLastExtrasLoopMode;
+        if (!force && unchanged) return;
+        // Periodic fallback should not keep clearing lyrics on tracks without lyrics.
+        if (force && lrc.isEmpty()) return;
         try {
             Bundle extras = new Bundle();
             extras.putString(VIVO_EXTRA_ACTION, VIVO_ACTION_LRC);
             extras.putString(VIVO_EXTRA_LYRIC, lrc);
-            extras.putString(VIVO_EXTRA_MEDIA_ID, mediaId == null ? "" : mediaId);
+            extras.putString(VIVO_EXTRA_MEDIA_ID, targetMediaId);
             extras.putInt(VIVO_FRAME, ++vivoFrame);
+            extras.putLong(VIVO_SUPPORT_EVENT, VIVO_SUPPORT_EVENTS);
+            extras.putLong(VIVO_LOOP_MODE_KEY, loopMode);
             mediaSession.setExtras(extras);
-            lastVivoPublishAt = SystemClock.elapsedRealtime();
+            vivoExtrasValid = true;
+            vivoLastExtrasMediaId = targetMediaId;
+            vivoLastExtrasLyric = lrc;
+            vivoLastExtrasLoopMode = loopMode;
+            lastVivoPublishAt = now;
         } catch (Throwable error) {
             recordDiagnostic("vivo", "publish failed: " + error);
         }
@@ -1105,6 +1418,7 @@ public class MediaPlaybackService extends MediaBrowserService {
     private void updateSession() {
         updateMetadata();
         updatePlaybackState();
+        publishVivoExtras(false);
         refreshVivoIsland();
     }
 
@@ -1112,16 +1426,32 @@ public class MediaPlaybackService extends MediaBrowserService {
         if (mediaSession == null) return;
         String displayTitle = title;
         String displayAlbum = album;
+        String vivoMediaId = currentVivoMediaId();
+        String normalizedArtUri = normalizeVivoArtworkUri(artworkUrl);
+        boolean favorite;
+        int loopMode;
+        synchronized (vivoLock) {
+            favorite = vivoFavorite;
+            loopMode = vivoLoopMode;
+        }
         MediaMetadata.Builder metadata = new MediaMetadata.Builder()
                 .putString(MediaMetadata.METADATA_KEY_TITLE, displayTitle)
                 .putString(MediaMetadata.METADATA_KEY_ARTIST, artist)
                 .putString(MediaMetadata.METADATA_KEY_ALBUM, displayAlbum)
-                .putString(MediaMetadata.METADATA_KEY_MEDIA_ID, mediaId)
+                .putString(MediaMetadata.METADATA_KEY_MEDIA_ID,
+                        vivoMediaId.isEmpty() ? mediaId : vivoMediaId)
                 .putLong(MediaMetadata.METADATA_KEY_DURATION, duration);
         if (lyricsEnabled && colorOsLyric != null) {
             metadata.putString("lyricInfo", colorOsLyric);
         }
         metadata.putLong(VIVO_SUPPORT_EVENT, VIVO_SUPPORT_EVENTS);
+        metadata.putLong(VIVO_LOOP_MODE_KEY, loopMode);
+        metadata.putRating(MediaMetadata.METADATA_KEY_RATING, Rating.newHeartRating(favorite));
+        if (!normalizedArtUri.isEmpty()) {
+            metadata.putString(MediaMetadata.METADATA_KEY_ART_URI, normalizedArtUri);
+            metadata.putString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI, normalizedArtUri);
+            metadata.putString(MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI, normalizedArtUri);
+        }
         if (artwork != null) {
             metadata.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, artwork);
             metadata.putBitmap(MediaMetadata.METADATA_KEY_ART, artwork);
@@ -1139,6 +1469,8 @@ public class MediaPlaybackService extends MediaBrowserService {
                 | PlaybackState.ACTION_SKIP_TO_NEXT
                 | PlaybackState.ACTION_SKIP_TO_PREVIOUS
                 | PlaybackState.ACTION_SEEK_TO
+                | PlaybackState.ACTION_SET_RATING
+                | PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM
                 | PlaybackState.ACTION_STOP;
         mediaSession.setPlaybackState(
                 new PlaybackState.Builder()
@@ -1358,6 +1690,16 @@ public class MediaPlaybackService extends MediaBrowserService {
 
     @Override
     public IBinder onBind(Intent intent) {
+        if (intent == null) return null;
+        IBinder binder = super.onBind(intent);
+        if (binder != null) return binder;
+        // vivo MusicWidgetMix binds with its own action; MediaBrowserService's
+        // framework implementation only recognizes the standard browse action.
+        // Retry the same framework bind path with that action so the widget
+        // receives the browser binder and session token.
+        if (VIVO_SERVICE_ACTION.equals(intent.getAction())) {
+            return super.onBind(new Intent(intent).setAction(BROWSER_SERVICE_ACTION));
+        }
         return null;
     }
 }

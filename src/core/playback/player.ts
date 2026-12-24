@@ -915,6 +915,15 @@ export async function playTracks(tracks: Track[], index = 0): Promise<void> {
   if (playerState.queue.length) await startPlayback(playerState.queue[playerState.index])
 }
 
+/** Plays an existing queue entry by index (vivo list/skipToQueueItem handoff). */
+export async function playQueueIndex(index: number): Promise<void> {
+  if (!Number.isInteger(index) || index < 0 || index >= playerState.queue.length) return
+  unplayableSkips = 0
+  playerState.index = index
+  persist()
+  await startPlayback(playerState.queue[index])
+}
+
 export async function playTrack(track: Track, queue?: Track[]): Promise<void> {
   if (queue) {
     const index = queue.findIndex(

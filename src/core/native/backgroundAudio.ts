@@ -31,6 +31,7 @@ interface BackgroundAudioPlugin {
   seek(options: { id: string; position: number; duration: number }): Promise<void>
   diagnostics(): Promise<{ entries: string[] }>
   lyrics(options: { payload: string }): Promise<void>
+  syncLibrary(options: { payload: string }): Promise<void>
   stop(): Promise<void>
   addListener(
     eventName: 'mediaAction',
@@ -47,6 +48,117 @@ let activeSongKey = ''
 function trackKey(track: Track | undefined): string {
   if (!track) return ''
   return `${track.pluginId ?? ''}:${track.providerId ?? ''}:${track.id ?? ''}`
+}
+
+export interface VivoLibraryTrack {
+  key: string
+  title: string
+  artist: string
+  album: string
+  artwork: string
+  durationMs: number
+}
+
+export interface VivoLibrarySnapshot {
+  queue: VivoLibraryTrack[]
+  favorites: VivoLibraryTrack[]
+  currentKey: string
+  currentIndex: number
+  mode: number
+  favorite: boolean
+}
+
+export type VivoPlayTarget =
+  | { kind: 'queue'; index: number }
+  | { kind: 'favorite'; track: Track }
+
+const VIVO_CURRENT_LIST_PREFIX = 'vivomusicmix_current_list:'
+const VIVO_FAVORITE_LIST_PREFIX = 'vivomusicmix_favorite_list:'
+const VIVO_MAX_LIBRARY_ITEMS = 500
+const VIVO_MAX_PAYLOAD_CHARS = 300_000
+
+function vivoText(value: unknown, max: number): string {
+  return String(value ?? '').trim().slice(0, max)
+}
+
+function vivoLibraryTrack(track: Track): VivoLibraryTrack {
+  return {
+    key: vivoText(trackKey(track), 400),
+    title: vivoText(track.title, 300),
+    artist: vivoText(track.artist, 300),
+    album: vivoText(track.album, 300),
+    artwork: vivoText(track.artwork, 2000),
+    durationMs: Math.max(0, Math.round(Number(track.durationMs) || 0))
+  }
+}
+
+/** vivo widget loop modes: 1=list, 2=single, 3=random. */
+export function vivoLoopModeNumber(mode: string): number {
+  if (mode === 'repeat-one') return 2
+  if (mode === 'shuffle') return 3
+  return 1
+}
+
+/** Snapshot pushed to the native MediaBrowserService for the three vivo list trees. */
+export function buildVivoLibrarySnapshot(
+  player: { queue: Track[]; index: number; mode: string },
+  favorites: Track[]
+): VivoLibrarySnapshot {
+  const current = player.queue[player.index]
+  const favorite = Boolean(
+    current && favorites.some(item => item.id === current.id && item.providerId === current.providerId)
+  )
+  return {
+    queue: player.queue.slice(0, VIVO_MAX_LIBRARY_ITEMS).map(vivoLibraryTrack),
+    favorites: favorites.slice(0, VIVO_MAX_LIBRARY_ITEMS).map(vivoLibraryTrack),
+    currentKey: trackKey(current),
+    currentIndex: Number.isInteger(player.index) ? player.index : -1,
+    mode: vivoLoopModeNumber(player.mode),
+    favorite
+  }
+}
+
+function vivoListIndex(mediaId: string, prefix: string): number | null {
+  if (!mediaId.startsWith(prefix)) return null
+  const raw = mediaId.slice(prefix.length)
+  if (!/^\d+$/.test(raw)) return null
+  const index = Number(raw)
+  return Number.isSafeInteger(index) ? index : null
+}
+
+/** Resolves a vivo list/detail mediaId back to the JS queue or favorite entry. */
+export function resolveVivoPlayTarget(
+  mediaId: string,
+  queue: Track[],
+  favorites: Track[]
+): VivoPlayTarget | null {
+  if (!mediaId || mediaId === 'vivomusicmix:empty') return null
+  const currentIndex = vivoListIndex(mediaId, VIVO_CURRENT_LIST_PREFIX)
+  if (currentIndex !== null) return currentIndex < queue.length ? { kind: 'queue', index: currentIndex } : null
+  const favoriteIndex = vivoListIndex(mediaId, VIVO_FAVORITE_LIST_PREFIX)
+  if (favoriteIndex !== null) {
+    return favoriteIndex < favorites.length ? { kind: 'favorite', track: favorites[favoriteIndex] } : null
+  }
+  // Fallback for a widget holding the raw mediaId before the first queue snapshot.
+  const rawIndex = queue.findIndex(track => trackKey(track) === mediaId)
+  if (rawIndex >= 0) return { kind: 'queue', index: rawIndex }
+  return null
+}
+
+export function syncBackgroundLibrary(snapshot: VivoLibrarySnapshot): void {
+  if (!isNativePlatform) return
+  let next = snapshot
+  let payload = JSON.stringify(next)
+  // Stay well under Android's Binder/Intent extras transaction budget.
+  for (let guard = 0; payload.length > VIVO_MAX_PAYLOAD_CHARS && guard < 8; guard++) {
+    next = {
+      ...next,
+      queue: next.queue.slice(0, Math.max(20, Math.floor(next.queue.length / 2))),
+      favorites: next.favorites.slice(0, Math.max(20, Math.floor(next.favorites.length / 2)))
+    }
+    payload = JSON.stringify(next)
+  }
+  void BackgroundAudio.syncLibrary({ payload }).catch(() => undefined)
 }
 
 function optionsFor(

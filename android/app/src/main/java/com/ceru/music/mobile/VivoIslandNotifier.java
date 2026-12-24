@@ -103,16 +103,40 @@ final class VivoIslandNotifier {
         } catch (Throwable error) {
             MediaPlaybackService.recordDiagnostic("vivo", "scene register unavailable: " + error);
         }
+        sceneGranted = false;
+        boolean resolved = false;
+        // Prefer the official 2-parameter signature. Older probes used a
+        // 3-parameter overload that does not exist on retail OriginOS builds;
+        // keep it only as a compatibility fallback and log which one matched.
         try {
             Method status = NotificationManager.class.getMethod(
-                    "getSceneStatus", String.class, String.class, int.class
+                    "getSceneStatus", String.class, String.class
             );
-            Object value = status.invoke(manager, context.getPackageName(), SCENE, 0);
+            Object value = status.invoke(manager, context.getPackageName(), SCENE);
             sceneGranted = Boolean.TRUE.equals(value);
-            MediaPlaybackService.recordDiagnostic("vivo", "scene status " + SCENE + "=" + value);
-        } catch (Throwable ignored) {
-            sceneGranted = false;
+            resolved = true;
+            MediaPlaybackService.recordDiagnostic("vivo",
+                    "getSceneStatus(String,String) hit scene=" + SCENE + " status=" + value);
+        } catch (Throwable twoParamError) {
+            MediaPlaybackService.recordDiagnostic("vivo",
+                    "getSceneStatus(String,String) unavailable: " + twoParamError);
         }
+        if (!resolved) {
+            try {
+                Method status = NotificationManager.class.getMethod(
+                        "getSceneStatus", String.class, String.class, int.class
+                );
+                Object value = status.invoke(manager, context.getPackageName(), SCENE, 0);
+                sceneGranted = Boolean.TRUE.equals(value);
+                resolved = true;
+                MediaPlaybackService.recordDiagnostic("vivo",
+                        "getSceneStatus(String,String,int) fallback hit scene=" + SCENE + " status=" + value);
+            } catch (Throwable threeParamError) {
+                MediaPlaybackService.recordDiagnostic("vivo",
+                        "getSceneStatus unavailable (no 2/3-arg signature): " + threeParamError);
+            }
+        }
+        if (!resolved) sceneGranted = false;
         if (!sceneGranted) {
             MediaPlaybackService.recordDiagnostic("vivo", "island skipped: scene not granted");
             try {
